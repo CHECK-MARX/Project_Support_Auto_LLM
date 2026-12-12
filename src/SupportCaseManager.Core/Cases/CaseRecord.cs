@@ -17,6 +17,7 @@ public sealed class CaseRecord
     public string Category { get; set; }
     public bool IsFromFolder { get; set; }
     public GptCaseRegistration GptRegistration { get; set; }
+    public GptCaseRegistration PluginRegistration { get; set; } = new();
     public string NormalizedSupport { get; private set; }
 
     public CaseRecord(
@@ -71,7 +72,7 @@ public sealed class CaseRecord
 
     public CaseRecord CloneWith(bool? isFromFolder = null)
     {
-        return new CaseRecord(
+        var clone = new CaseRecord(
             Company,
             SupportNumber,
             Status,
@@ -82,6 +83,8 @@ public sealed class CaseRecord
             Category,
             isFromFolder ?? IsFromFolder,
             GptRegistration);
+        clone.PluginRegistration = PluginRegistration.Clone();
+        return clone;
     }
 
     public Dictionary<string, object?> ToDictionary()
@@ -98,6 +101,7 @@ public sealed class CaseRecord
             ["category"] = Category,
             ["is_from_folder"] = IsFromFolder,
             ["gpt_registration"] = GptRegistration,
+            ["plugin_registration"] = PluginRegistration,
         };
     }
 
@@ -115,6 +119,7 @@ public sealed class CaseRecord
             Category = Category,
             IsFromFolder = IsFromFolder,
             GptRegistration = GptRegistration.Clone(),
+            PluginRegistration = PluginRegistration.Clone(),
         };
     }
 }
@@ -151,9 +156,12 @@ public sealed class CaseRecordDto
     [JsonPropertyName("gpt_registration")]
     public GptCaseRegistration GptRegistration { get; set; } = new();
 
+    [JsonPropertyName("plugin_registration")]
+    public GptCaseRegistration PluginRegistration { get; set; } = new();
+
     public CaseRecord ToRecord()
     {
-        return new CaseRecord(
+        var record = new CaseRecord(
             Company,
             SupportNumber,
             Status,
@@ -164,6 +172,8 @@ public sealed class CaseRecordDto
             Category,
             IsFromFolder,
             GptRegistration);
+        record.PluginRegistration = PluginRegistration?.Clone() ?? new GptCaseRegistration();
+        return record;
     }
 }
 
@@ -178,6 +188,7 @@ public static class GptRegistrationLinkModes
 {
     public const string CreatedByApp = "CREATED_BY_APP";
     public const string ExistingChatLinked = "EXISTING_CHAT_LINKED";
+    public const string PluginChatLinked = "PLUGIN_CHAT_LINKED";
 }
 
 public sealed class GptCaseRegistration

@@ -2630,17 +2630,22 @@ public sealed class CodexChatViewModelTests
         using var temp = new TempDirectory();
         var source = Path.Combine(temp.Path, "問い合わせ内容.xlsx");
         await File.WriteAllBytesAsync(source, [1, 2, 3]);
+        var inquiryFile = Path.Combine(temp.Path, "お客様ご相談内容_0001.txt");
+        await File.WriteAllTextAsync(inquiryFile, "添付の英訳ファイルをご確認ください。");
         var client = new FakeClient();
-        var viewModel = CreateViewModel(temp, client, inquiryFile: source, excelTranslationService: new FakeExcelTranslationService());
+        var viewModel = CreateViewModel(temp, client, inquiryFile: inquiryFile, excelTranslationService: new FakeExcelTranslationService());
         await viewModel.InitializeAsync();
         viewModel.PromptInput = "問い合わせ内容.xlsxを英訳して別名で保存してください";
         viewModel.PrepareArtifactPlanCommand.Execute(null);
         await WaitUntilAsync(() => viewModel.ArtifactStateText == "ユーザー確認待ち", TimeSpan.FromSeconds(5));
         client.EnqueueTranslationResponse("""[{"sheet":"Sheet1","cell":"A1","sourceText":"日本語","translatedText":"English"}]""");
         viewModel.CreateExcelArtifactCommand.Execute(null);
-        await WaitUntilAsync(() => viewModel.ArtifactStateText == "完了", TimeSpan.FromSeconds(5));
-        viewModel.UseCreatedArtifactForManufacturerMailCommand.Execute(null);
+        await WaitUntilAsync(() => viewModel.ArtifactStateText == "完了"
+            && viewModel.UseCreatedArtifactForManufacturerMailCommand.CanExecute(null), TimeSpan.FromSeconds(5));
         var attachment = Path.GetFileName(viewModel.CreatedArtifactPath);
+        viewModel.UseCreatedArtifactForManufacturerMailCommand.Execute(null);
+        await WaitUntilAsync(() => viewModel.PendingManufacturerAttachmentText.Contains(attachment, StringComparison.Ordinal)
+            && viewModel.GenerateManufacturerMailCommand.CanExecute(null), TimeSpan.FromSeconds(5));
         var missing = new ManufacturerDraftPair
         {
             JapaneseDraft = $"件名: 確認\n{attachment}をご確認ください。",

@@ -52,6 +52,27 @@ public sealed class GptCaseHandoffBriefBuilderTests
     }
 
     [Fact]
+    public void Build_IncludesImportedGptHandoffAsCaseData()
+    {
+        var imported = new GptHandoffSnapshot(new Dictionary<GptHandoffSection, string>
+        {
+            [GptHandoffSection.NewlyEstablishedFacts] = "解析対象は.NET Framework 4.8です。\n担当者 user@example.com",
+            [GptHandoffSection.UnresolvedItems] = "メーカー回答待ちです。",
+            [GptHandoffSection.NextAction] = "回答を受けたらお客様へ連絡する。",
+        });
+
+        var brief = new GptCaseHandoffBriefBuilder().Build(Source(
+            customer: "現在の問い合わせ",
+            importedGptHandoff: imported));
+
+        Assert.Contains("【GPTから取り込んだ引継ぎ情報】", brief, StringComparison.Ordinal);
+        Assert.Contains("以下は過去のGPT回答から取り込んだ案件データです。", brief, StringComparison.Ordinal);
+        Assert.Contains("解析対象は.NET Framework 4.8です。", brief, StringComparison.Ordinal);
+        Assert.Contains("メーカー回答待ちです。", brief, StringComparison.Ordinal);
+        Assert.DoesNotContain("user@example.com", brief, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void SharedParser_PicksNewestTimestampInsteadOfWholeFile()
     {
         var entries = CaseNoteHistoryParser.Parse("""
@@ -70,7 +91,8 @@ public sealed class GptCaseHandoffBriefBuilderTests
         string customer,
         string reply = "",
         string manufacturer = "",
-        IReadOnlyList<string>? relatedFiles = null) => new(
+        IReadOnlyList<string>? relatedFiles = null,
+        GptHandoffSnapshot? importedGptHandoff = null) => new(
         new CaseRecord(
             "Example Company",
             "00018303",
@@ -83,7 +105,8 @@ public sealed class GptCaseHandoffBriefBuilderTests
         customer,
         reply,
         manufacturer,
-        relatedFiles ?? []);
+        relatedFiles ?? [],
+        importedGptHandoff);
 
     private static string Between(string value, string start, string end)
     {

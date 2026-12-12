@@ -69,6 +69,7 @@ public sealed class ProductDefinitionMigrationTests
                     BaseFolder = @"D:\Support\NewProduct",
                     ClosedFolder = @"D:\Support\NewProduct\Closed",
                     ProductPromptFilePath = @"prompts\products\new-product.txt",
+                    PluginDisplayName = "New Product Plugin",
                     IsEnabled = true,
                     SortOrder = 4,
                 },
@@ -87,6 +88,7 @@ public sealed class ProductDefinitionMigrationTests
         var product = Assert.Single(reloaded.Products);
         Assert.Equal(id, product.Id);
         Assert.Equal("RenamedProduct", product.DisplayName);
+        Assert.Equal("New Product Plugin", product.PluginDisplayName);
         Assert.Equal(id, reloaded.ActiveProductId);
     }
 

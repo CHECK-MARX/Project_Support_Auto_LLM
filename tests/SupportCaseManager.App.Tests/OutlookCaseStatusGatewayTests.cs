@@ -121,6 +121,58 @@ public sealed class OutlookCaseStatusGatewayTests
     }
 
     [Theory]
+    [InlineData(15, "", "WAITING_MANUFACTURER_REPLY", "メーカー回答待ち（AppSec）", "メーカー連絡済み")]
+    [InlineData(8, "", "CUSTOMER_NEEDS_REPLY", "メーカー回答待ち（AppSec）", "お客様未返信")]
+    [InlineData(15, "Please provide the scan logs.", "CUSTOMER_NEEDS_REPLY", "メーカーから追加依頼", "お客様未返信")]
+    [InlineData(15, "The fix is included in the next release.", "CUSTOMER_NEEDS_REPLY", "メーカーから返信（内容確認）", "お客様未返信")]
+    public void PortalAppSecProgressShowsWaitingOnlyWhenCustomerMailWasFollowedUp(
+        int sentHour, string extraText, string state, string primary, string secondary)
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "OutlookAppSecProgress", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            File.WriteAllText(Path.Combine(folder, "お客様ご相談内容_00018925.txt"), "From: Customer <customer@example.com>\n");
+            var app = FakeApplication.Create();
+            app.Inbox.Entries.Clear();
+            app.Child.Entries.Clear();
+            app.Sent.Entries.Clear();
+            var day = new DateTime(2026, 11, 30);
+            app.Inbox.Entries.Add(("customer", new FakeMail("Support 00018925", "Here are our details.", day.AddHours(9))
+                { SenderEmailAddress = "customer@example.com" }));
+            var send = new FakeMail("Support 00018925", $"Sent by: Agent at {app.Session.CurrentUser.AddressEntry.GetExchangeUser().PrimarySmtpAddress}\nCase follow-up.", day.AddHours(sentHour))
+                { SenderEmailAddress = "noreply@salesforce.com" };
+            send.Recipients.Items.Add(new FakeRecipient(2, "agent@checkmarx.com"));
+            app.Inbox.Entries.Add(("maker-out", send));
+            app.Inbox.Entries.Add(("maker-in", new FakeMail("Support 00018925",
+                "Hi\r\n\r\nWe are forwarding your case to the Appsec team. They will review it and get back to you shortly.\r\n"
+                + extraText + "\r\nClick here to see your request <https://portal.example.com/case>\r\nBest regards,\r\nSupport",
+                day.AddHours(18))
+            {
+                SenderEmailAddress = "noreply@salesforce.com",
+                TransportHeaders = "From: Support <support@checkmarx.com>\r\n",
+            }));
+
+            var key = Key with { FolderPath = folder };
+            var status = new OutlookCaseStatusGateway(new StubOutlookComGateway { Running = app })
+                .ReadCases([key], CancellationToken.None)[key];
+
+            Assert.Equal(state, status.WorkflowState);
+            Assert.Contains(primary, status.Primary.Text);
+            Assert.Contains(secondary, status.Secondary.Text);
+            Assert.Null(status.LatestCustomerOutbound);
+            if (state == "WAITING_MANUFACTURER_REPLY")
+            {
+                Assert.True(status.Primary.IsInformational);
+                Assert.True(status.Secondary.IsInformational);
+                Assert.Equal("maker-out", status.Secondary.Mail?.EntryId);
+                Assert.Contains("直接返信は確認されていません", status.Secondary.Explanation);
+            }
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void NotYetIndexedCustomerReplyAndPortalFollowUpAreBothVisible(bool indexEnabled)

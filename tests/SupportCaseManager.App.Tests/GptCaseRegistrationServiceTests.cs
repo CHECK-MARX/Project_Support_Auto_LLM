@@ -11,18 +11,25 @@ public sealed class GptCaseRegistrationServiceTests
         "Vulnerability Scanner Assistant",
         "https://chatgpt.com/g/g-test-vulnerability-scanner-assistant");
 
+    private const string TemporaryUrl =
+        "https://chatgpt.com/c/local-chatgpt%3A9079763b-df4b-47a2-a8a8-634b81d29fdd";
+    private const string GptChatUrl = "https://chatgpt.com/g/g-test-vulnerability-scanner-assistant/c/existing";
+
     [Theory]
     [InlineData("https://chatgpt.com/c/abc", true)]
     [InlineData("https://chatgpt.com/g/g-test/c/abc", true)]
     [InlineData("http://chatgpt.com/c/abc", false)]
     [InlineData("https://example.com/c/abc", false)]
     [InlineData("https://chatgpt.com/", false)]
+    [InlineData("https://chatgpt.com/c/abc/extra", false)]
+    [InlineData("https://chatgpt.com/g/g-test/c/local-chatgpt:temporary", false)]
+    [InlineData(TemporaryUrl, false)]
     public void ConversationUrlValidation_AllowsOnlyChatGptConversations(string value, bool expected)
     {
         Assert.Equal(expected, GptConversationUrl.TryValidateConversation(value, out var normalized));
         if (expected)
         {
-            Assert.Equal("https://chatgpt.com/c/abc", normalized);
+            Assert.Equal(value, normalized);
         }
     }
 
@@ -94,7 +101,7 @@ public sealed class GptCaseRegistrationServiceTests
 
         Assert.Equal(GptRegistrationUpdateStatus.Registered, result.Status);
         Assert.NotNull(result.Registration);
-        Assert.Equal("https://chatgpt.com/c/conversation-1", result.Registration.ConversationUrl);
+        Assert.Equal("https://chatgpt.com/g/g-test/c/conversation-1", result.Registration.ConversationUrl);
         Assert.Equal(GptRegistrationLinkModes.CreatedByApp, result.Registration.LinkMode);
         Assert.Equal(GptRegistrationStates.Registered, result.Registration.RegistrationState);
         Assert.Equal(1, conversation.CreateCalls);
@@ -159,12 +166,14 @@ public sealed class GptCaseRegistrationServiceTests
         Assert.Equal(1, conversation.CreateCalls);
     }
 
-    [Fact]
-    public async Task RegisterNew_InvalidPostSendUrlRequiresRelinkWithoutRetry()
+    [Theory]
+    [InlineData("https://example.com/not-a-conversation")]
+    [InlineData(TemporaryUrl)]
+    public async Task RegisterNew_InvalidPostSendUrlRequiresRelinkWithoutRetry(string url)
     {
         var conversation = new FakeConversationService(new(
             GptConversationCreationStatus.Succeeded,
-            "https://example.com/not-a-conversation",
+            url,
             string.Empty));
 
         var result = await new GptCaseRegistrationService(conversation)
@@ -235,6 +244,31 @@ public sealed class GptCaseRegistrationServiceTests
     }
 
     [Fact]
+    public async Task RelinkTemporaryUrl_OpensFullGptUrlAndKeepsRegistrationHistory()
+    {
+        var caseRecord = Case();
+        caseRecord.GptRegistration = Registration();
+        caseRecord.GptRegistration.ConversationUrl = TemporaryUrl;
+        caseRecord.GptRegistration.LastImportedHash = "previous";
+        var gateway = new FakeConversationGateway();
+        var service = new GptCaseRegistrationService(new GptConversationService(gateway));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.OpenAsync(TemporaryUrl));
+        Assert.Empty(gateway.OpenedUrl);
+
+        var result = service.LinkExisting(caseRecord, "Checkmarx", Target, GptChatUrl);
+        Assert.Equal(GptRegistrationUpdateStatus.Registered, result.Status);
+        Assert.NotNull(result.Registration);
+        Assert.Equal(GptChatUrl, result.Registration.ConversationUrl);
+        Assert.Equal(caseRecord.GptRegistration.RegisteredAt, result.Registration.RegisteredAt);
+        Assert.Equal("previous", result.Registration.LastImportedHash);
+
+        await service.OpenAsync(result.Registration.ConversationUrl);
+        Assert.Equal(GptChatUrl, gateway.OpenedUrl);
+        Assert.Equal(0, gateway.CreateCalls);
+    }
+
+    [Fact]
     public async Task SendHandoffPrompt_UsesRegisteredExistingConversationAndFixedContract()
     {
         var caseRecord = Case();
@@ -283,7 +317,7 @@ public sealed class GptCaseRegistrationServiceTests
             "handoff prompt",
             expectedTargetName: "Vulnerability Scanner Assistant");
 
-        Assert.Equal("https://chatgpt.com/c/existing", gateway.SentUrl);
+        Assert.Equal("https://chatgpt.com/g/g-test/c/existing", gateway.SentUrl);
         Assert.Equal("handoff prompt", gateway.SentMessage);
         Assert.Equal("Vulnerability Scanner Assistant", gateway.ExpectedTargetName);
         Assert.Equal(0, gateway.CreateCalls);
@@ -359,6 +393,7 @@ public sealed class GptCaseRegistrationServiceTests
     private sealed class FakeConversationGateway : IGptConversationGateway
     {
         public int CreateCalls { get; private set; }
+        public string OpenedUrl { get; private set; } = string.Empty;
         public string SentUrl { get; private set; } = string.Empty;
         public string SentMessage { get; private set; } = string.Empty;
         public string? ExpectedTargetName { get; private set; }
@@ -375,8 +410,11 @@ public sealed class GptCaseRegistrationServiceTests
                 string.Empty));
         }
 
-        public Task OpenConversationAsync(string conversationUrl, CancellationToken cancellationToken) =>
-            Task.CompletedTask;
+        public Task OpenConversationAsync(string conversationUrl, CancellationToken cancellationToken)
+        {
+            OpenedUrl = conversationUrl;
+            return Task.CompletedTask;
+        }
 
         public Task SendMessageAsync(string conversationUrl, string message, CancellationToken cancellationToken,
             string? expectedTargetName = null)

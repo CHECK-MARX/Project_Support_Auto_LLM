@@ -99,6 +99,240 @@ public sealed class OutlookCaseMailStatusTests
         Assert.Null(mixed.LatestManufacturerOutbound);
     }
 
+    [Theory]
+    [InlineData("customer@example.com", "unlisted@example.net", true)]
+    [InlineData("customer@example.com", "maker@example.com", false)]
+    [InlineData("unlisted@example.net", "customer@example.com", false)]
+    public void CustomerReplyUsesConfirmedToWithoutHidingLaterManufacturerAnswer(
+        string to, string cc, bool replied)
+    {
+        var customerMail = Candidate(10, true, "customer@example.com");
+        var customerReply = Candidate(11, false, to) with { CopyAddresses = [cc] };
+        var manufacturerAnswer = Candidate(12, true, "maker@example.com");
+        var status = OutlookCaseMailClassifier.Build(Key, Contacts,
+            [customerMail, customerReply, manufacturerAnswer], Day);
+
+        Assert.Equal(replied ? "MANUFACTURER_NEEDS_REPLY" : "CUSTOMER_NEEDS_REPLY", status.WorkflowState);
+        Assert.Equal(manufacturerAnswer.Mail, status.Primary.Mail);
+        Assert.Contains("内容確認", status.Primary.Text);
+        Assert.Equal(replied ? customerReply.Mail : customerMail.Mail, status.Secondary.Mail);
+        Assert.Contains(replied ? "お客様へ返信済み" : "お客様未返信", status.Secondary.Text);
+    }
+
+    [Fact]
+    public void BacklogUsesOldestPendingMailWhenCustomerAndManufacturerBothNeedAttention()
+    {
+        var customer = Candidate(9, true, "customer@example.com");
+        var manufacturer = Candidate(18, true, "maker@example.com");
+        var status = OutlookCaseMailClassifier.Build(Key, Contacts, [customer, manufacturer], Day);
+
+        var entry = OutlookBacklogEntry.FromStatus(Key, "Company", status);
+
+        Assert.NotNull(entry);
+        Assert.Equal(customer.Mail.Time, entry.ReceivedAt);
+        Assert.Equal("お客様未返信 / メーカー回答・要確認", entry.Action);
+    }
+
+    [Theory]
+    [InlineData(true, "受付", true)]
+    [InlineData(true, "調査中", true)]
+    [InlineData(true, "お客様へ依頼中", false)]
+    [InlineData(false, "受付", false)]
+    public void CaseStatusCanAddAnEntryEvenBeforeOutlookHasBeenChecked(bool include, string caseStatus, bool expected)
+    {
+        var entry = OutlookBacklogEntry.IncludeCaseStatus(null, Key, "Company", caseStatus, include, null, Day);
+        Assert.Equal(expected, entry is not null);
+        if (entry is not null)
+        {
+            Assert.Equal(caseStatus, entry.CaseStatus);
+            Assert.Equal(Day, entry.ReceivedAt);
+            Assert.True(entry.CanReview);
+            Assert.True(entry.IsCaseStatusOnly);
+        }
+    }
+
+    [Fact]
+    public void AddingCaseStatusPreservesExistingMailActionAndReview()
+    {
+        var customer = Candidate(9, true, "customer@example.com");
+        var status = OutlookCaseMailClassifier.Build(Key, Contacts, [customer], Day);
+        var pending = OutlookBacklogEntry.FromStatus(Key, "Company", status)!;
+
+        var entry = OutlookBacklogEntry.IncludeCaseStatus(pending, Key, "Company", "調査中", true, status, Day);
+
+        Assert.Equal(pending with { CaseStatus = "調査中", ReviewKeys = pending.ReviewKeys + "," +
+            OutlookMailReview.GetCaseStatusKey(Key, "調査中") }, entry);
+        Assert.True(entry!.CanReview);
+        Assert.False(entry.IsCaseStatusOnly);
+    }
+
+    [Fact]
+    public void ReviewingCaseStatusHidesThatReasonAndKeepsOtherReasonsReviewable()
+    {
+        var early = OutlookBacklogEntry.IncludeCaseStatus(null, Key, "Company", "受付", true, null, Day)!;
+        var reviewed = early.ReviewKeys.Split(',').ToHashSet(StringComparer.Ordinal);
+        var renamed = Key with { FolderPath = "renamed" };
+        Assert.Null(OutlookBacklogEntry.IncludeCaseStatus(null, renamed, "Company", "受付", true, null, Day, reviewed));
+        Assert.NotNull(OutlookBacklogEntry.IncludeCaseStatus(null, renamed, "Company", "調査中", true, null, Day, reviewed));
+
+        var customer = Candidate(9, true, "customer@example.com");
+        var status = OutlookCaseMailClassifier.Build(Key, Contacts, [customer], Day) with { CheckedAtUtc = Day };
+        var pending = OutlookBacklogEntry.FromStatus(Key, "Company", status, reviewed)!;
+        var pendingEntry = OutlookBacklogEntry.IncludeCaseStatus(pending, Key, "Company", "受付", true, status, Day, reviewed);
+        Assert.Equal(pending.ReviewKeys, pendingEntry?.ReviewKeys);
+        Assert.True(pendingEntry!.CanReview);
+
+        var inactive = OutlookBacklogEntry.IncludeInactivity(null, Key, "Company", status, Day, 3, Day.AddDays(4))!;
+        Assert.Equal(inactive with { CaseStatus = "受付" },
+            OutlookBacklogEntry.IncludeCaseStatus(inactive, Key, "Company", "受付", true, status, Day, reviewed));
+    }
+
+    [Fact]
+    public void BacklogKeepsCustomerReplyDueAfterManufacturerSendAndClearsItOnProgressAfterFollowUp()
+    {
+        var customer = Candidate(9, true, "customer@example.com");
+        var sent = Candidate(10, false, "maker@example.com");
+        var progress = Candidate(11, true, "maker@example.com") with
+        {
+            ManufacturerMessageKind = OutlookManufacturerMessageKind.ProgressOnly,
+            ManufacturerMessageSummary = "メーカー回答待ち（AppSec）",
+        };
+        var waiting = OutlookCaseMailClassifier.Build(Key, Contacts, [customer, sent], Day);
+        var acknowledged = OutlookCaseMailClassifier.Build(Key, Contacts, [customer, sent, progress], Day);
+        var receipt = OutlookCaseMailClassifier.Build(Key, Contacts, [progress with { IsAutomaticResponse = true }], Day);
+
+        Assert.Equal("お客様未返信", OutlookBacklogEntry.FromStatus(Key, "Company", waiting)?.Action);
+        Assert.Null(OutlookBacklogEntry.FromStatus(Key, "Company", acknowledged));
+        Assert.Null(OutlookBacklogEntry.FromStatus(Key, "Company", receipt));
+    }
+
+    [Fact]
+    public void ReviewingBacklogClearsCurrentItemsButNewMailOnSameCaseReturns()
+    {
+        var customer = Candidate(9, true, "customer@example.com");
+        var maker = Candidate(10, true, "maker@example.com");
+        var status = OutlookCaseMailClassifier.Build(Key, Contacts, [customer, maker], Day);
+        var item = OutlookBacklogEntry.FromStatus(Key, "Company", status);
+        Assert.NotNull(item);
+        var reviewed = item.ReviewKeys.Split(',').ToHashSet(StringComparer.Ordinal);
+        var moved = Key with { FolderPath = "renamed" };
+
+        Assert.Null(OutlookBacklogEntry.FromStatus(moved, "Company", status, reviewed));
+        var displayed = OutlookMailReview.Apply(moved, status, reviewed);
+        Assert.True(displayed.Primary.IsReviewed);
+        Assert.True(displayed.Secondary.IsReviewed);
+        Assert.EndsWith("（確認済み）", displayed.Primary.Text);
+        Assert.DoesNotContain("内容確認", displayed.Primary.Text);
+        Assert.EndsWith("（確認済み）", displayed.Secondary.Text);
+        Assert.False(status.Primary.IsReviewed);
+
+        var newMaker = maker with { Mail = maker.Mail with { EntryId = "new-message", Time = maker.Mail.Time.AddMinutes(20) } };
+        var refreshed = OutlookCaseMailClassifier.Build(moved, Contacts, [customer, maker, newMaker], Day);
+        var remaining = OutlookBacklogEntry.FromStatus(moved, "Company", refreshed, reviewed);
+        Assert.Equal("メーカー回答・要確認", remaining?.Action);
+        Assert.Equal(newMaker.Mail.Time, remaining?.ReceivedAt);
+        displayed = OutlookMailReview.Apply(moved, refreshed, reviewed);
+        Assert.False(displayed.Primary.IsReviewed);
+        Assert.True(displayed.Secondary.IsReviewed);
+    }
+
+    [Fact]
+    public void ReviewAlsoMarksCustomerAttentionMentionedOnTheManufacturerSendLine()
+    {
+        var customer = Candidate(9, true, "customer@example.com");
+        var sent = Candidate(10, false, "maker@example.com");
+        var status = OutlookCaseMailClassifier.Build(Key, Contacts, [customer, sent], Day);
+        var reviewed = new HashSet<string> { OutlookMailReview.GetKey(Key, customer.Mail) };
+
+        var displayed = OutlookMailReview.Apply(Key, status, reviewed);
+
+        Assert.True(displayed.Primary.IsReviewed);
+        Assert.True(displayed.Secondary.IsReviewed);
+        Assert.EndsWith("お客様未返信（確認済み）", displayed.Secondary.Text);
+    }
+
+    [Theory]
+    [InlineData(0, 8, false)]
+    [InlineData(3, 2, false)]
+    [InlineData(3, 3, true)]
+    [InlineData(5, 4, false)]
+    [InlineData(5, 5, true)]
+    public void BacklogAddsOnlyCasesThatReachTheSelectedInactivityThreshold(int filter, int elapsed, bool expected)
+    {
+        var sent = Candidate(9, false, "maker@example.com");
+        var status = OutlookCaseMailClassifier.Build(Key, Contacts, [sent], Day) with { CheckedAtUtc = Day };
+        var now = sent.Mail.Time.AddDays(elapsed);
+
+        var entry = OutlookBacklogEntry.IncludeInactivity(null, Key, "Company", status, Day.AddDays(-20), filter, now);
+
+        Assert.Equal(expected, entry is not null);
+        if (entry is not null)
+        {
+            Assert.True(entry.IsInactive);
+            Assert.Equal(sent.Mail.Time, entry.ReceivedAt);
+            Assert.Empty(entry.ReviewKeys);
+        }
+    }
+
+    [Fact]
+    public void RecentSendPreventsInactivityButDoesNotRemoveExistingCustomerBacklog()
+    {
+        var customer = Candidate(9, true, "customer@example.com");
+        var unknownRecipientSend = Candidate(10, false, "unknown@example.net");
+        var recent = unknownRecipientSend with { Mail = unknownRecipientSend.Mail with { Time = Day.AddDays(4) } };
+        var status = OutlookCaseMailClassifier.Build(Key, Contacts, [customer, recent], Day) with { CheckedAtUtc = Day };
+        var pending = OutlookBacklogEntry.FromStatus(Key, "Company",
+            OutlookCaseMailClassifier.Build(Key, Contacts, [customer], Day));
+
+        var entry = OutlookBacklogEntry.IncludeInactivity(pending, Key, "Company", status, Day, 3, Day.AddDays(5));
+
+        Assert.Equal(pending, entry);
+        Assert.False(entry!.IsInactive);
+    }
+
+    [Fact]
+    public void AutomaticReceiptDoesNotResetInactivityAndOutlookFailureDoesNotProveInactivity()
+    {
+        var receipt = Candidate(9, true, "maker@example.com") with { IsAutomaticResponse = true };
+        var status = OutlookCaseMailClassifier.Build(Key, Contacts, [receipt], Day) with { CheckedAtUtc = Day };
+        var created = Day.AddDays(-6);
+        var entry = OutlookBacklogEntry.IncludeInactivity(null, Key, "Company", status, created, 5, Day);
+
+        Assert.Equal(created, entry?.ReceivedAt);
+        Assert.Contains("受付日基準", entry?.Action);
+        Assert.Null(OutlookBacklogEntry.IncludeInactivity(null, Key, "Company",
+            status with { RefreshError = "Outlook未起動" }, created, 5, Day));
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(5)]
+    public void ReviewingInactiveCaseHidesItUntilTheSelectedNumberOfDaysElapsesAgain(int days)
+    {
+        var sent = Candidate(9, false, "maker@example.com");
+        var status = OutlookCaseMailClassifier.Build(Key, Contacts, [sent], Day) with { CheckedAtUtc = Day };
+        var reviewedAt = Day.AddDays(10);
+        var entry = OutlookBacklogEntry.IncludeInactivity(null, Key, "Company", status, Day, days, reviewedAt);
+        Assert.True(entry!.CanReview);
+        Assert.Empty(entry.ReviewKeys);
+
+        Assert.Null(OutlookBacklogEntry.IncludeInactivity(null, Key, "Company", status, Day, days, reviewedAt, reviewedAt));
+        Assert.Null(OutlookBacklogEntry.IncludeInactivity(null, Key, "Company", status, Day, days,
+            reviewedAt.AddDays(days).AddMinutes(-1), reviewedAt));
+        var due = OutlookBacklogEntry.IncludeInactivity(null, Key, "Company", status, Day, days,
+            reviewedAt.AddDays(days), reviewedAt);
+
+        Assert.Equal(sent.Mail.Time, due?.ReceivedAt);
+        Assert.Equal($"{days}日間やり取りなし（前回確認から）", due?.Action);
+        Assert.Equal(OutlookBacklogEntry.InactivityReviewKey(Key),
+            OutlookBacklogEntry.InactivityReviewKey(Key with { FolderPath = "renamed" }));
+
+        var newSend = sent with { Mail = sent.Mail with { Time = reviewedAt.AddDays(1) } };
+        var afterSend = OutlookCaseMailClassifier.Build(Key, Contacts, [newSend], Day) with { CheckedAtUtc = Day };
+        Assert.Null(OutlookBacklogEntry.IncludeInactivity(null, Key, "Company", afterSend, Day, days,
+            reviewedAt.AddDays(days), reviewedAt));
+    }
+
     [Fact]
     public void SalesforceCaseNotificationRequiresSenderSubjectAndBody()
     {

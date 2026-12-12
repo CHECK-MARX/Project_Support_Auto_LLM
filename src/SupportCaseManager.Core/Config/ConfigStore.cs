@@ -23,6 +23,7 @@ public sealed class ConfigStore
             Environment.GetEnvironmentVariable("SUPPORT_CASE_MANAGER_PORTABLE"),
             "1",
             StringComparison.Ordinal);
+        var environmentConfigDir = Environment.GetEnvironmentVariable("SUPPORT_CASE_MANAGER_CONFIG_DIR");
         var portableMarker = Path.Combine(defaultDir, "portable.mode");
         if (!string.IsNullOrWhiteSpace(configDir))
         {
@@ -31,6 +32,10 @@ public sealed class ConfigStore
         else if (forcePortable || File.Exists(portableMarker))
         {
             _configDir = defaultDir;
+        }
+        else if (!string.IsNullOrWhiteSpace(environmentConfigDir))
+        {
+            _configDir = environmentConfigDir;
         }
         else
         {
@@ -42,7 +47,7 @@ public sealed class ConfigStore
 
         // 旧バージョンで EXE 配下 config を使っていた場合、
         // LocalAppData に設定が無ければ一度だけ移行する。
-        if (string.IsNullOrWhiteSpace(configDir) && !forcePortable && !File.Exists(portableMarker))
+        if (string.IsNullOrWhiteSpace(configDir) && string.IsNullOrWhiteSpace(environmentConfigDir) && !forcePortable && !File.Exists(portableMarker))
         {
             TryMigrateLegacySettings(defaultDir, _path);
         }
@@ -113,6 +118,11 @@ public sealed class ConfigStore
         {
             ["BaseFolder"] = settings.BasePath,
             ["DarkMode"] = settings.DarkMode,
+            ["OutlookIncomingNotificationsEnabled"] = settings.OutlookIncomingNotificationsEnabled,
+            ["OutlookReviewedMailKeys"] = settings.OutlookReviewedMailKeys,
+            ["OutlookBacklogInactivityDays"] = settings.OutlookBacklogInactivityDays,
+            ["OutlookBacklogIncludeEarlyCases"] = settings.OutlookBacklogIncludeEarlyCases,
+            ["OutlookInactivityReviewedAt"] = settings.OutlookInactivityReviewedAt,
             ["WindowGeometry"] = settings.WindowGeometry,
             ["SplitterState"] = settings.SplitterState,
             ["RecentCases"] = recent,
@@ -134,6 +144,7 @@ public sealed class ConfigStore
                     ["GptTargetKey"] = item.GptTargetKey,
                     ["GptTargetDisplayName"] = item.GptTargetDisplayName,
                     ["GptLaunchUrl"] = item.GptLaunchUrl,
+                    ["PluginDisplayName"] = item.PluginDisplayName,
                     ["IsEnabled"] = item.IsEnabled,
                     ["SortOrder"] = item.SortOrder,
                     ["NoteTemplates"] = SerializeTemplates(item.NoteTemplates ?? new List<Dictionary<string, string>>()),
@@ -182,10 +193,16 @@ public sealed class ConfigStore
     private static UserSettings ParseSettings(JsonElement root, out bool migrated)
     {
         migrated = false;
+        var inactivityDays = ReadObjectInt(root, "OutlookBacklogInactivityDays").GetValueOrDefault();
         var settings = new UserSettings
         {
             BasePath = ReadString(root, "BaseFolder") ?? ReadString(root, "BasePath") ?? string.Empty,
             DarkMode = ReadBool(root, "DarkMode") ?? true,
+            OutlookIncomingNotificationsEnabled = ReadBool(root, "OutlookIncomingNotificationsEnabled") ?? false,
+            OutlookReviewedMailKeys = ReadStringList(root, "OutlookReviewedMailKeys"),
+            OutlookBacklogInactivityDays = inactivityDays is 3 or 5 ? inactivityDays : 0,
+            OutlookBacklogIncludeEarlyCases = ReadBool(root, "OutlookBacklogIncludeEarlyCases") ?? false,
+            OutlookInactivityReviewedAt = ReadTimestampMap(root, "OutlookInactivityReviewedAt"),
             WindowGeometry = ReadIntList(root, "WindowGeometry"),
             SplitterState = ReadIntList(root, "SplitterState"),
             RecentCases = ReadStringList(root, "RecentCases"),
@@ -342,6 +359,21 @@ public sealed class ConfigStore
         return new List<string>();
     }
 
+    private static Dictionary<string, DateTimeOffset> ReadTimestampMap(JsonElement root, string property)
+    {
+        var timestamps = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+        if (!root.TryGetProperty(property, out var value) || value.ValueKind != JsonValueKind.Object)
+            return timestamps;
+
+        foreach (var entry in value.EnumerateObject())
+        {
+            if (entry.Name.Length > 0 && entry.Value.ValueKind == JsonValueKind.String &&
+                entry.Value.TryGetDateTimeOffset(out var timestamp))
+                timestamps[entry.Name] = timestamp;
+        }
+        return timestamps;
+    }
+
     private static List<ProductProfile> ReadProductList(JsonElement root, string property)
     {
         if (!root.TryGetProperty(property, out var value) || value.ValueKind != JsonValueKind.Array)
@@ -385,6 +417,9 @@ public sealed class ConfigStore
             var gptLaunchUrl = ReadObjectString(item, "GptLaunchUrl")
                 ?? ReadObjectString(item, "gptLaunchUrl")
                 ?? string.Empty;
+            var pluginDisplayName = ReadObjectString(item, "PluginDisplayName")
+                ?? ReadObjectString(item, "pluginDisplayName")
+                ?? string.Empty;
             var isEnabled = ReadObjectBool(item, "IsEnabled") ?? true;
             var sortOrder = ReadObjectInt(item, "SortOrder") ?? list.Count;
 
@@ -404,6 +439,7 @@ public sealed class ConfigStore
                 GptTargetKey = gptTargetKey,
                 GptTargetDisplayName = gptTargetDisplayName,
                 GptLaunchUrl = gptLaunchUrl,
+                PluginDisplayName = pluginDisplayName,
                 IsEnabled = isEnabled,
                 SortOrder = sortOrder,
                 NoteTemplates = templates,

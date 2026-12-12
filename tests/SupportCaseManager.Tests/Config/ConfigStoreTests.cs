@@ -16,6 +16,14 @@ public class ConfigStoreTests
         {
             BasePath = "C:\\Cases",
             DarkMode = false,
+            OutlookIncomingNotificationsEnabled = true,
+            OutlookReviewedMailKeys = ["reviewed-mail-key", "case-status:reviewed-key"],
+            OutlookBacklogInactivityDays = 5,
+            OutlookBacklogIncludeEarlyCases = true,
+            OutlookInactivityReviewedAt = new()
+            {
+                ["CHECKMARX|00000003"] = new System.DateTimeOffset(2026, 12, 2, 12, 5, 0, System.TimeSpan.Zero),
+            },
             WindowGeometry = new List<int> { 1, 2, 3 },
             SplitterState = new List<int>(),
             RecentCases = new List<string> { "C:\\Cases\\A" },
@@ -31,6 +39,12 @@ public class ConfigStoreTests
 
         Assert.Equal(settings.BasePath, loaded.BasePath);
         Assert.Equal(settings.DarkMode, loaded.DarkMode);
+        Assert.True(loaded.OutlookIncomingNotificationsEnabled);
+        Assert.Equal(settings.OutlookReviewedMailKeys, loaded.OutlookReviewedMailKeys);
+        Assert.Equal(5, loaded.OutlookBacklogInactivityDays);
+        Assert.True(loaded.OutlookBacklogIncludeEarlyCases);
+        Assert.Equal(settings.OutlookInactivityReviewedAt["CHECKMARX|00000003"],
+            loaded.OutlookInactivityReviewedAt["CHECKMARX|00000003"]);
         Assert.Equal(settings.WindowGeometry, loaded.WindowGeometry);
         Assert.Equal(settings.RecentCases, loaded.RecentCases);
         Assert.Equal(settings.Statuses, loaded.Statuses);

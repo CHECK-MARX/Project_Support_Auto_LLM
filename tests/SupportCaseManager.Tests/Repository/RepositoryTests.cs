@@ -143,6 +143,15 @@ public class RepositoryTests
                 LastImportedAt = "2026-09-16T21:30:00+09:00",
                 ImportVersion = 3,
             },
+            PluginRegistration = new GptCaseRegistration
+            {
+                SupportId = "00018303",
+                Product = "Checkmarx",
+                TargetGptDisplayName = "Vulnerability Scanner Assistant",
+                ConversationUrl = "https://chatgpt.com/c/plugin-existing",
+                LinkMode = GptRegistrationLinkModes.PluginChatLinked,
+                RegistrationState = GptRegistrationStates.Registered,
+            },
         };
         repository.UpdateCaseEntry(indexed);
 
@@ -153,6 +162,8 @@ public class RepositoryTests
         Assert.Equal("ABC123", loaded.GptRegistration.LastImportedHash);
         Assert.Equal("2026-09-16T21:30:00+09:00", loaded.GptRegistration.LastImportedAt);
         Assert.Equal(3, loaded.GptRegistration.ImportVersion);
+        Assert.Equal("https://chatgpt.com/c/plugin-existing", loaded.PluginRegistration.ConversationUrl);
+        Assert.Equal(GptRegistrationLinkModes.PluginChatLinked, loaded.PluginRegistration.LinkMode);
         using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(temp.Path, "cases-index.json")));
         Assert.Equal(
             "REGISTERED",

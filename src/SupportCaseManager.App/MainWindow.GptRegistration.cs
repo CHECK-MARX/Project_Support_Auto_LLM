@@ -24,27 +24,13 @@ public partial class MainWindow
         if (registration.IsRegistered &&
             GptConversationUrl.TryValidateConversation(registration.ConversationUrl, out _))
         {
-            try
-            {
-                await _gptCaseRegistrationService.OpenAsync(registration.ConversationUrl);
-                _viewModel.StatusMessage = "登録済みGPT案件チャットを開きました。";
-            }
-            catch
-            {
-                MessageBox.Show(
-                    this,
-                    "登録済みGPTチャットを開けませんでした。GPT操作から再紐付けしてください。",
-                    "GPT登録情報",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Warning);
-            }
-
+            await OpenRegisteredGptAsync(registration);
             return true;
         }
 
         MessageBox.Show(
             this,
-            "GPT登録情報の再紐付けが必要です。GPT操作からConversation URLを指定してください。",
+            "「再登録」から、既存のGPT案件チャットのURLを入力してください。",
             "GPT登録情報",
             MessageBoxButton.OK,
             MessageBoxImage.Warning);
@@ -84,113 +70,27 @@ public partial class MainWindow
 
     private async Task HandleGptRegistrationActionAsync()
     {
-        if (!TryGetGptRegistrationContext(out var caseRecord, out var productName, out var target))
+        var currentCase = _currentCase;
+        var currentProduct = _activeProduct?.Name?.Trim();
+        if (currentCase is not null && currentCase.GptRegistration.IsRegistered &&
+            GptConversationUrl.TryValidateConversation(currentCase.GptRegistration.ConversationUrl, out _))
         {
-            return;
-        }
-
-        var registration = caseRecord.GptRegistration;
-        if (HasGptRegistrationMismatch(caseRecord, productName, target))
-        {
-            MessageBox.Show(
-                this,
-                "保存済みGPT登録情報と現在案件の製品が一致しません。登録情報は変更していません。",
-                "GPT登録情報",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
-            return;
-        }
-
-        if (registration.IsRegistered)
-        {
-            var registeredAt = DateTimeOffset.TryParse(registration.RegisteredAt, out var parsed)
-                ? parsed.ToLocalTime().ToString("yyyy/MM/dd HH:mm")
-                : "不明";
-            var open = MessageBox.Show(
-                this,
-                $"この案件はすでにGPTへ登録されています。\n\nSupport ID: {caseRecord.SupportNumber}\n登録先: {registration.TargetGptDisplayName}\n登録日時: {registeredAt}\n\n既存のGPT案件チャットを開きますか？",
-                "GPT登録済み",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Information);
-            if (open == MessageBoxResult.Yes)
+            var registration = currentCase.GptRegistration;
+            if (!string.Equals(registration.SupportId, currentCase.SupportNumber, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(registration.Product, currentProduct, StringComparison.OrdinalIgnoreCase))
             {
-                await OpenRegisteredGptAsync(caseRecord, target);
+                MessageBox.Show(this, "保存済みGPT登録情報と現在の案件・製品が一致しません。",
+                    "GPT登録情報", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
             }
 
+            await OpenRegisteredGptAsync(registration);
             return;
         }
 
-        if (string.Equals(registration.RegistrationState, GptRegistrationStates.NeedsRelink, StringComparison.Ordinal))
+        if (TryGetGptRegistrationContext(out var caseRecord, out var productName, out var target))
         {
             PromptRelink(caseRecord, productName, target);
-            return;
-        }
-
-        var brief = BuildGptHandoffBrief(caseRecord, productName);
-        var preview = new GptRegistrationPreviewDialog(
-            target.DisplayName,
-            caseRecord.SupportNumber,
-            caseRecord.FolderName,
-            brief)
-        {
-            Owner = this,
-        };
-        if (preview.ShowDialog() != true)
-        {
-            return;
-        }
-
-        if (preview.SelectedAction == GptRegistrationPreviewAction.LinkExisting)
-        {
-            LinkExistingGptConversation(caseRecord, productName, target);
-            return;
-        }
-
-        if (preview.SelectedAction != GptRegistrationPreviewAction.CreateNew)
-        {
-            return;
-        }
-
-        _viewModel.StatusMessage = $"{target.DisplayName}へGPT案件チャットを登録しています...";
-        var update = await _gptCaseRegistrationService.RegisterNewAsync(
-            caseRecord,
-            productName,
-            target,
-            preview.ApprovedBrief);
-        var registrationPersisted = update.Registration is null || SaveGptRegistration(caseRecord, update.Registration);
-        if (!registrationPersisted)
-        {
-            MessageBox.Show(
-                this,
-                "GPT登録情報を案件metadataへ保存できませんでした。新しいチャットを作り直さず、既存チャットを確認して再紐付けしてください。",
-                "GPT登録情報の保存失敗",
-                MessageBoxButton.OK,
-                MessageBoxImage.Error);
-            return;
-        }
-
-        if (update.Status == GptRegistrationUpdateStatus.Registered)
-        {
-            _viewModel.StatusMessage = update.Message;
-            MessageBox.Show(this, update.Message, "GPT登録", MessageBoxButton.OK, MessageBoxImage.Information);
-        }
-        else if (update.Status == GptRegistrationUpdateStatus.NeedsRelink)
-        {
-            _viewModel.StatusMessage = "GPT登録は再紐付け待ちです。";
-            var relink = MessageBox.Show(
-                this,
-                update.Message + Environment.NewLine + Environment.NewLine + "今すぐ既存チャットを再紐付けしますか？",
-                "GPT再紐付けが必要です",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Warning);
-            if (relink == MessageBoxResult.Yes)
-            {
-                PromptRelink(caseRecord, productName, target);
-            }
-        }
-        else
-        {
-            MessageBox.Show(this, update.Message, "GPT登録", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -236,48 +136,40 @@ public partial class MainWindow
         return true;
     }
 
-    private async Task OpenRegisteredGptAsync(CaseRecord caseRecord, ProductGptTarget target)
+    private async Task OpenRegisteredGptAsync(GptCaseRegistration registration)
     {
-        var registration = caseRecord.GptRegistration;
-        if (!GptConversationUrl.TryValidateConversation(registration.ConversationUrl, out _))
-        {
-            var relink = MessageBox.Show(
-                this,
-                "この案件にはGPT登録情報がありますが、登録済みチャットURLを確認できません。再紐付けしますか？",
-                "GPT登録情報",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Warning);
-            if (relink == MessageBoxResult.Yes)
-            {
-                PromptRelink(caseRecord, _activeProduct?.Name ?? string.Empty, target);
-            }
-
-            return;
-        }
-
         try
         {
-            await _gptCaseRegistrationService.OpenAsync(registration.ConversationUrl);
-            _viewModel.StatusMessage = "登録済みGPT案件チャットを開きました。";
-        }
-        catch (Exception)
-        {
-            var relink = MessageBox.Show(
-                this,
-                "登録済みGPTチャットを開けませんでした。再紐付けしますか？",
-                "GPT登録情報",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Warning);
-            if (relink == MessageBoxResult.Yes)
+            if (!GptConversationUrl.TryValidateConversation(registration.ConversationUrl, out var conversationUrl))
             {
-                PromptRelink(caseRecord, _activeProduct?.Name ?? string.Empty, target);
+                return;
             }
+
+            await _gptCaseRegistrationService.OpenAsync(conversationUrl);
+            _viewModel.StatusMessage = "登録済みGPT案件チャットをブラウザーに渡しました。";
+        }
+        catch (Exception ex)
+        {
+            _logger.Error("登録済みGPTチャットを開けませんでした。", ex);
+            MessageBox.Show(
+                this,
+                "登録済みGPTチャットを開けませんでした。「その他」からGPT会話URLを入力し直せます。",
+                "GPT登録情報",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
         }
     }
 
-    private void PromptRelink(CaseRecord caseRecord, string productName, ProductGptTarget target)
+    private void PromptRelink(
+        CaseRecord caseRecord,
+        string productName,
+        ProductGptTarget target,
+        string? notice = null,
+        string? suggestedUrl = null)
     {
-        var dialog = new GptConversationLinkDialog(caseRecord.GptRegistration.ConversationUrl)
+        var initialUrl = GptConversationUrl.TryValidateConversation(
+            suggestedUrl ?? caseRecord.GptRegistration.ConversationUrl, out var validUrl) ? validUrl : string.Empty;
+        var dialog = new GptConversationLinkDialog(initialUrl, "GPT会話URLを登録", notice)
         {
             Owner = this,
         };
@@ -306,8 +198,23 @@ public partial class MainWindow
         _viewModel.StatusMessage = update.Message;
     }
 
-    private void LinkExistingGptConversation(CaseRecord caseRecord, string productName, ProductGptTarget target) =>
-        PromptRelink(caseRecord, productName, target);
+    private void OnGptConversationUrlChange(object sender, RoutedEventArgs e)
+    {
+        if (!_isGptRegistrationInProgress &&
+            TryGetGptRegistrationContext(out var caseRecord, out var productName, out var target))
+        {
+            PromptRelink(caseRecord, productName, target);
+        }
+    }
+
+    private void OnChatActions(object sender, RoutedEventArgs e)
+    {
+        if (ChatActionsButton.ContextMenu is { } menu)
+        {
+            menu.PlacementTarget = ChatActionsButton;
+            menu.IsOpen = true;
+        }
+    }
 
     private bool SaveGptRegistration(CaseRecord caseRecord, GptCaseRegistration registration)
     {
@@ -325,7 +232,10 @@ public partial class MainWindow
         return true;
     }
 
-    private string BuildGptHandoffBrief(CaseRecord caseRecord, string productName)
+    private string BuildGptHandoffBrief(
+        CaseRecord caseRecord,
+        string productName,
+        bool includeImportedGptHandoff = false)
     {
         if (!TryNormalizeCaseFolder(caseRecord.FolderPath, GetConfiguredCaseRoots(), out var caseFolder))
         {
@@ -337,13 +247,48 @@ public partial class MainWindow
             definition => ReadExistingCaseNote(caseFolder, definition, caseRecord.SupportNumber),
             StringComparer.Ordinal);
         var relatedFiles = EnumerateRelatedFileNames(caseFolder, caseRecord.SupportNumber);
+        var importedGptHandoff = includeImportedGptHandoff
+            ? ReadImportedGptHandoff(caseFolder, caseRecord.SupportNumber)
+            : null;
         return _gptHandoffBriefBuilder.Build(new GptCaseHandoffSource(
             caseRecord,
             productName,
             notes.GetValueOrDefault("consult", string.Empty),
             notes.GetValueOrDefault("reply", string.Empty),
             notes.GetValueOrDefault("vendor", string.Empty),
-            relatedFiles));
+            relatedFiles,
+            importedGptHandoff));
+    }
+
+    private static GptHandoffSnapshot? ReadImportedGptHandoff(string caseFolder, string supportNumber)
+    {
+        var supportId = CaseNaming.FormatSupportNumber(supportNumber);
+        if (string.IsNullOrWhiteSpace(supportId) || supportId.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            throw new InvalidDataException("Support IDからGPT引継ぎ情報の保存先を作成できません。");
+        }
+
+        var root = Path.GetFullPath(caseFolder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var candidate = Path.GetFullPath(Path.Combine(root, $"GPT連携内容_{supportId}.txt"));
+        if (!string.Equals(Path.GetDirectoryName(candidate), root, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("GPT引継ぎ情報の保存先が案件フォルダ外です。");
+        }
+
+        if (!File.Exists(candidate))
+        {
+            return null;
+        }
+
+        var content = File.ReadAllText(candidate, EncodingPolicy.Utf8NoBom);
+        if (!GptHandoffParser.TryBuildEffectiveSnapshot(content, out var snapshot, out var validEntryCount) ||
+            validEntryCount == 0)
+        {
+            throw new InvalidDataException(
+                "案件フォルダのGPT引継ぎ情報を読み取れません。WPFで内容を再取り込みしてから、プラグインへ送ってください。");
+        }
+
+        return snapshot;
     }
 
     private static string ReadExistingCaseNote(
@@ -396,33 +341,57 @@ public partial class MainWindow
 
         var registration = _currentCase?.GptRegistration;
         var state = registration?.RegistrationState ?? GptRegistrationStates.Unregistered;
+        if (state == GptRegistrationStates.Registered &&
+            !GptConversationUrl.TryValidateConversation(registration?.ConversationUrl, out _))
+        {
+            state = GptRegistrationStates.NeedsRelink;
+        }
+
         GptRegistrationStatusText.Text = state switch
         {
             GptRegistrationStates.Registered => "登録済み",
-            GptRegistrationStates.NeedsRelink => "再紐付け待ち",
+            GptRegistrationStates.NeedsRelink => "URL未設定",
             _ => "未登録",
         };
         GptRegistrationButton.Content = state switch
         {
             GptRegistrationStates.Registered => "GPTを開く",
-            GptRegistrationStates.NeedsRelink => "再紐付け",
-            _ => "GPTへ登録",
+            GptRegistrationStates.NeedsRelink => "再登録",
+            _ => "GPTを開く",
         };
+        GptRegistrationButton.Visibility = state == GptRegistrationStates.Unregistered
+            ? Visibility.Collapsed : Visibility.Visible;
         GptRegistrationButton.IsEnabled = _currentCase is not null && !_isGptRegistrationInProgress;
+        if (ChatActionsButton is not null)
+        {
+            ChatActionsButton.IsEnabled = _currentCase is not null && !_isGptRegistrationInProgress;
+        }
+        if (GptHandoffImportMenuItem is not null)
+        {
+            GptHandoffImportMenuItem.IsEnabled = registration?.IsRegistered == true && !_isGptRegistrationInProgress;
+        }
+
+        if (PluginRegistrationStatusText is not null && PluginRegistrationButton is not null)
+        {
+            var pluginRegistration = _currentCase?.PluginRegistration;
+            var pluginRegistered = _currentCase is not null && _activeProduct is not null &&
+                PluginCaseRegistrationService.IsForCase(pluginRegistration!, _currentCase, _activeProduct.Name) &&
+                GptConversationUrl.TryValidateConversation(pluginRegistration!.ConversationUrl, out _);
+            var pending = _currentCase is not null && _activeProduct is not null &&
+                (_pendingPluginRegistrations.ContainsKey((_activeProduct.Name.Trim(), _currentCase.FolderPath)) ||
+                 pluginRegistration?.RegistrationState == GptRegistrationStates.NeedsRelink);
+            PluginRegistrationStatusText.Text = pluginRegistered ? "URL保存済み"
+                : pending || pluginRegistration?.IsRegistered == true ? "URL要確認" : "未登録";
+            PluginRegistrationButton.Content = pluginRegistered ? "プラグインを開く"
+                : pending ? "プラグインに紐付け"
+                : registration?.IsRegistered == true ? "プラグインへ引継ぎ" : "プラグインへ登録";
+            PluginRegistrationButton.IsEnabled = _currentCase is not null && !_isGptRegistrationInProgress;
+            if (PluginHandoffMenuItem is not null)
+            {
+                PluginHandoffMenuItem.IsEnabled = _currentCase is not null && _activeProduct is not null &&
+                    !_isGptRegistrationInProgress;
+            }
+        }
     }
 
-    private static bool HasGptRegistrationMismatch(
-        CaseRecord caseRecord,
-        string productName,
-        ProductGptTarget target)
-    {
-        var registration = caseRecord.GptRegistration;
-        var hasRegistrationIdentity = !string.IsNullOrWhiteSpace(registration.SupportId)
-            || !string.IsNullOrWhiteSpace(registration.Product)
-            || !string.IsNullOrWhiteSpace(registration.TargetGptKey);
-        return hasRegistrationIdentity &&
-            (!string.Equals(registration.SupportId, caseRecord.SupportNumber, StringComparison.OrdinalIgnoreCase)
-             || !string.Equals(registration.Product, productName, StringComparison.OrdinalIgnoreCase)
-             || !string.Equals(registration.TargetGptKey, target.Key, StringComparison.OrdinalIgnoreCase));
-    }
 }

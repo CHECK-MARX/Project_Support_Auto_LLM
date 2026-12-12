@@ -15,6 +15,10 @@
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(MigrationTestBuild)' == 'true'">
+    <DefineConstants>$(DefineConstants);MIGRATION_TEST_BUILD</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <Content Include="Assets\\config\\user-settings.json">
       <CopyToOutputDirectory>Never</CopyToOutputDirectory>

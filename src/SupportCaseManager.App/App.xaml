@@ -13,6 +13,12 @@
             <Setter Property="Foreground" Value="{DynamicResource AppForeground}" />
         </Style>
 
+        <Style TargetType="ToolTip">
+            <Setter Property="Background" Value="{DynamicResource PanelBackground}" />
+            <Setter Property="Foreground" Value="{DynamicResource AppForeground}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+        </Style>
+
         <Style TargetType="Label">
             <Setter Property="Foreground" Value="{DynamicResource AppForeground}" />
         </Style>

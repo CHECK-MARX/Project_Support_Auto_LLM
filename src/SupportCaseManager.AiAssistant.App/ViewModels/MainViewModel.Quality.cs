@@ -139,6 +139,19 @@ public sealed partial class MainViewModel
         var prompt = GptPolishPrompt.Build(audience, draft, capsule.Text);
         try
         {
+            if (string.Equals(caseRecord.GptRegistration.LinkMode,
+                    GptRegistrationLinkModes.PluginChatLinked, StringComparison.Ordinal))
+            {
+                System.Windows.Clipboard.SetText(prompt);
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = caseRecord.GptRegistration.ConversationUrl,
+                    UseShellExecute = true,
+                });
+                SetGptPolishStatus($"{targetName}: 推敲依頼をコピーしました。ChatGPTで @{caseRecord.GptRegistration.TargetGptDisplayName} を選択して貼り付け・送信してください。");
+                return;
+            }
+
             SetGptPolishStatus($"{targetName}: 登録済みGPTを開き、入力欄を確認しています。完了までお待ちください。");
             // UI Automation can wait while the browser navigates. Keep the WPF status responsive.
             await Task.Run(() => gptPolishConversationService.SendMessageAsync(

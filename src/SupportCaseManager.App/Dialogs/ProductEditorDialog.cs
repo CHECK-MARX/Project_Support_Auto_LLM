@@ -24,6 +24,7 @@ public sealed class ProductEditorDialog : Window
     private readonly WpfTextBox _gptTargetKeyBox;
     private readonly WpfTextBox _gptTargetDisplayNameBox;
     private readonly WpfTextBox _gptLaunchUrlBox;
+    private readonly WpfTextBox _pluginDisplayNameBox;
     private readonly WpfCheckBox _enabledBox;
     private readonly WpfTextBox _sortOrderBox;
 
@@ -36,6 +37,7 @@ public sealed class ProductEditorDialog : Window
     public string GptTargetKey => _gptTargetKeyBox.Text.Trim();
     public string GptTargetDisplayName => _gptTargetDisplayNameBox.Text.Trim();
     public string GptLaunchUrl => _gptLaunchUrlBox.Text.Trim();
+    public string PluginDisplayName => _pluginDisplayNameBox.Text.Trim();
     public bool IsProductEnabled => _enabledBox.IsChecked == true;
     public int SortOrder => int.TryParse(_sortOrderBox.Text.Trim(), out var value) ? Math.Max(0, value) : 0;
 
@@ -46,7 +48,7 @@ public sealed class ProductEditorDialog : Window
         ProductId = definition.Id == Guid.Empty ? Guid.NewGuid() : definition.Id;
         Title = title;
         Width = 760;
-        Height = 600;
+        Height = 640;
         MinWidth = 680;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ResizeMode = ResizeMode.CanResize;
@@ -55,9 +57,9 @@ public sealed class ProductEditorDialog : Window
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        for (var row = 0; row < 11; row++)
+        for (var row = 0; row < 12; row++)
         {
-            root.RowDefinitions.Add(new RowDefinition { Height = row == 10 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+            root.RowDefinitions.Add(new RowDefinition { Height = row == 11 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
         }
 
         _nameBox = AddTextRow(root, 0, "製品表示名", definition.DisplayName);
@@ -68,8 +70,14 @@ public sealed class ProductEditorDialog : Window
         _gptTargetKeyBox = AddTextRow(root, 5, "GPT登録先キー", definition.GptTargetKey);
         _gptTargetDisplayNameBox = AddTextRow(root, 6, "GPT登録先名", definition.GptTargetDisplayName);
         _gptLaunchUrlBox = AddTextRow(root, 7, "GPT登録先URL", definition.GptLaunchUrl);
+        _pluginDisplayNameBox = AddTextRow(root, 8, "プラグイン名",
+            !string.IsNullOrWhiteSpace(definition.PluginDisplayName)
+                ? definition.PluginDisplayName
+                : !string.IsNullOrWhiteSpace(definition.GptTargetDisplayName)
+                    ? definition.GptTargetDisplayName
+                    : definition.DisplayName);
 
-        AddLabel(root, 8, "有効／無効");
+        AddLabel(root, 9, "有効／無効");
         _enabledBox = new WpfCheckBox
         {
             Content = "通常画面に表示する",
@@ -77,12 +85,12 @@ public sealed class ProductEditorDialog : Window
             Margin = new Thickness(8, 4, 0, 10),
             VerticalAlignment = VerticalAlignment.Center,
         };
-        Grid.SetRow(_enabledBox, 8);
+        Grid.SetRow(_enabledBox, 9);
         Grid.SetColumn(_enabledBox, 1);
         Grid.SetColumnSpan(_enabledBox, 2);
         root.Children.Add(_enabledBox);
 
-        _sortOrderBox = AddTextRow(root, 9, "表示順", definition.SortOrder.ToString());
+        _sortOrderBox = AddTextRow(root, 10, "表示順", definition.SortOrder.ToString());
 
         var buttonRow = new StackPanel
         {
@@ -96,7 +104,7 @@ public sealed class ProductEditorDialog : Window
         okButton.Click += (_, _) => Accept();
         buttonRow.Children.Add(okButton);
         buttonRow.Children.Add(cancelButton);
-        Grid.SetRow(buttonRow, 10);
+        Grid.SetRow(buttonRow, 11);
         Grid.SetColumn(buttonRow, 0);
         Grid.SetColumnSpan(buttonRow, 3);
         root.Children.Add(buttonRow);
@@ -254,6 +262,7 @@ public sealed class ProductEditorDialog : Window
             GptTargetKey = GptTargetKey,
             GptTargetDisplayName = GptTargetDisplayName,
             GptLaunchUrl = GptLaunchUrl,
+            PluginDisplayName = PluginDisplayName,
             IsEnabled = IsProductEnabled,
             SortOrder = SortOrder,
         };

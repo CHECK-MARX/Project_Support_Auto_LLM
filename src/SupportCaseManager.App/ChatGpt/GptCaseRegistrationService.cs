@@ -181,6 +181,8 @@ public static class GptHandoffPrompt
 
 public static class GptConversationUrl
 {
+    public const string InputHelp = "ChatGPTの会話を開き、アドレス欄のURL（https://chatgpt.com/c/… または https://chatgpt.com/g/…/c/…）を指定してください。";
+
     public static bool TryValidateTarget(string? value, out string normalized)
     {
         normalized = string.Empty;
@@ -203,24 +205,53 @@ public static class GptConversationUrl
             return false;
         }
 
-        var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        var conversationIndex = Array.FindIndex(segments, segment =>
-            string.Equals(segment, "c", StringComparison.Ordinal));
-        if (conversationIndex < 0 || conversationIndex + 1 >= segments.Length ||
-            string.IsNullOrWhiteSpace(segments[conversationIndex + 1]))
+        var path = uri.AbsolutePath[1..].TrimEnd('/');
+        var segments = path.Split('/');
+        var validPath = segments switch
+        {
+            ["c", var id] => IsRouteId(id),
+            ["g", var gpt, "c", var id] => gpt.StartsWith("g-", StringComparison.Ordinal) &&
+                gpt.Length > 2 && IsRouteId(gpt) && IsRouteId(id),
+            _ => false,
+        };
+        if (validPath)
+        {
+            normalized = "https://chatgpt.com/" + path;
+        }
+
+        return validPath;
+    }
+
+    internal static bool ReferToSameConversation(string? left, string? right)
+    {
+        if (!TryValidateConversation(left, out var first) ||
+            !TryValidateConversation(right, out var second))
         {
             return false;
         }
 
-        normalized = $"https://chatgpt.com/c/{segments[conversationIndex + 1]}";
-        return true;
+        const string unscopedPrefix = "https://chatgpt.com/c/";
+        if (first.StartsWith(unscopedPrefix, StringComparison.Ordinal) ||
+            second.StartsWith(unscopedPrefix, StringComparison.Ordinal))
+        {
+            return string.Equals(first[(first.LastIndexOf('/') + 1)..],
+                second[(second.LastIndexOf('/') + 1)..], StringComparison.OrdinalIgnoreCase);
+        }
+
+        return string.Equals(first, second, StringComparison.OrdinalIgnoreCase);
     }
+
+    // Browser-local conversation IDs contain a colon, usually URL encoded as %3A.
+    private static bool IsRouteId(string value) =>
+        value.Length > 0 && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
     private static bool TryCreateChatGptUri(string? value, out Uri uri)
     {
         return Uri.TryCreate(value?.Trim(), UriKind.Absolute, out uri!)
             && string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
             && string.Equals(uri.Host, "chatgpt.com", StringComparison.OrdinalIgnoreCase)
+            && uri.IsDefaultPort
+            && string.IsNullOrEmpty(uri.UserInfo)
             && string.IsNullOrEmpty(uri.Query)
             && string.IsNullOrEmpty(uri.Fragment);
     }
@@ -313,7 +344,7 @@ public sealed class GptCaseRegistrationService
             return new GptRegistrationUpdate(
                 GptRegistrationUpdateStatus.NeedsRelink,
                 pending,
-                "GPTチャットは作成された可能性がありますが、Conversation URLを保存できませんでした。既存GPTチャットを再紐付けしてください。");
+                "GPTチャットのURLを自動取得できませんでした。ChatGPTの履歴に作成済みの会話があれば、そのURLを登録できます。");
         }
 
         return new GptRegistrationUpdate(
@@ -333,7 +364,7 @@ public sealed class GptCaseRegistrationService
             return new GptRegistrationUpdate(
                 GptRegistrationUpdateStatus.Failed,
                 null,
-                "Conversation URLは https://chatgpt.com/c/... 形式で指定してください。");
+                GptConversationUrl.InputHelp);
         }
 
         if (HasProductMismatch(caseRecord, product, target))
@@ -344,9 +375,22 @@ public sealed class GptCaseRegistrationService
                 "保存済みGPT登録情報と現在案件の製品が一致しません。");
         }
 
+        var registration = caseRecord.GptRegistration;
+        if (registration.IsRegistered || registration.RegistrationState == GptRegistrationStates.NeedsRelink)
+        {
+            registration = registration.Clone();
+            registration.ConversationUrl = normalized;
+            registration.RegistrationState = GptRegistrationStates.Registered;
+        }
+        else
+        {
+            registration = CreateRegistration(
+                caseRecord, product, target, normalized, GptRegistrationLinkModes.ExistingChatLinked);
+        }
+
         return new GptRegistrationUpdate(
             GptRegistrationUpdateStatus.Registered,
-            CreateRegistration(caseRecord, product, target, normalized, GptRegistrationLinkModes.ExistingChatLinked),
+            registration,
             "既存GPTチャットを紐付けました。");
     }
 
