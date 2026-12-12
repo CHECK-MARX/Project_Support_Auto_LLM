@@ -1866,6 +1866,20 @@ public sealed partial class MainViewModel : ObservableObject
         UpdateGptHandoffStatus();
         try
         {
+            if (string.Equals(caseRecord.GptRegistration.LinkMode,
+                    GptRegistrationLinkModes.PluginChatLinked, StringComparison.Ordinal))
+            {
+                System.Windows.Clipboard.SetText(GptHandoffPrompt.Text);
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = caseRecord.GptRegistration.ConversationUrl,
+                    UseShellExecute = true,
+                });
+                StatusMessage = $"引継ぎ依頼をコピーしました。ChatGPTで @{caseRecord.GptRegistration.TargetGptDisplayName} を選択して貼り付け・送信してください。";
+                LastOperationResult = "プラグインへの引継ぎ依頼をコピーしました。送信はChatGPTで行ってください。";
+                return;
+            }
+
             var result = await new GptCaseRegistrationService().SendHandoffPromptAsync(caseRecord);
             StatusMessage = result.Message;
             LastOperationResult = result.Succeeded

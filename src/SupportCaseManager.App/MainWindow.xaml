@@ -20,7 +20,17 @@
                 <DataTrigger Binding="{Binding Tag.IsInformational, RelativeSource={RelativeSource Self}}" Value="True">
                     <Setter Property="Foreground" Value="{DynamicResource AppForeground}" />
                 </DataTrigger>
+                <DataTrigger Binding="{Binding Tag.IsReviewed, RelativeSource={RelativeSource Self}}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource OutlookOutboundForeground}" />
+                </DataTrigger>
             </Style.Triggers>
+        </Style>
+        <Style x:Key="CompactOutlookStatusTextStyle" TargetType="TextBlock" BasedOn="{StaticResource OutlookStatusTextStyle}">
+            <Setter Property="TextWrapping" Value="NoWrap" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="LineHeight" Value="12.5" />
+            <Setter Property="LineStackingStrategy" Value="BlockLineHeight" />
         </Style>
     </Window.Resources>
     <DockPanel Margin="16">
@@ -106,7 +116,6 @@
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
                                 </Grid.RowDefinitions>
 
                                 <TextBlock Text="受付日" Grid.Row="0" Grid.Column="0" VerticalAlignment="Center" />
@@ -135,17 +144,66 @@
                                 <TextBlock Text="作成フォルダ" Grid.Row="3" Grid.Column="0" VerticalAlignment="Center" />
                                 <TextBox x:Name="PreviewTextBox" Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="4" Margin="8,4" IsReadOnly="True" MouseDoubleClick="OnPreviewChatGptHistoryDoubleClick" />
 
-                                <StackPanel Grid.Row="4" Grid.Column="0" Grid.ColumnSpan="5" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
-                                    <TextBlock Text="GPT:" VerticalAlignment="Center" Margin="0,0,6,0" />
-                                    <TextBlock x:Name="GptRegistrationStatusText" Text="未登録" VerticalAlignment="Center" Margin="0,0,12,0" />
-                                    <Button x:Name="GptRegistrationButton" Content="GPTへ登録" Click="OnGptRegistrationAction" IsEnabled="False" />
-                                </StackPanel>
+                                <Grid Grid.Row="4" Grid.Column="0" Grid.ColumnSpan="5" Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <!-- Use the space left of the buttons without letting status text resize the row. -->
+                                    <Canvas x:Name="CaseDetailOutlookSlot" Margin="0,0,12,0" ClipToBounds="True">
+                                        <Grid x:Name="CaseDetailOutlookPanel" Visibility="Collapsed"
+                                              Width="{Binding ActualWidth, ElementName=CaseDetailOutlookSlot}"
+                                              Height="{Binding ActualHeight, ElementName=CaseDetailOutlookSlot}">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="Outlook:" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                <StackPanel.ToolTip>
+                                                    <ToolTip MaxWidth="440">
+                                                        <TextBlock Text="{Binding PlacementTarget.DataContext.DetailToolTip, RelativeSource={RelativeSource AncestorType=ToolTip}}"
+                                                                   TextWrapping="Wrap" />
+                                                    </ToolTip>
+                                                </StackPanel.ToolTip>
+                                                <TextBlock Style="{StaticResource CompactOutlookStatusTextStyle}"
+                                                           Text="{Binding Primary.Text}" Tag="{Binding Primary}"
+                                                           MouseLeftButtonDown="OnOutlookStatusLineDoubleClick" />
+                                                <TextBlock Style="{StaticResource CompactOutlookStatusTextStyle}"
+                                                           Text="{Binding DetailSecondary.Text}" Tag="{Binding DetailSecondary}"
+                                                           MouseLeftButtonDown="OnOutlookStatusLineDoubleClick" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Canvas>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                        <TextBlock Text="GPT:" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                        <TextBlock x:Name="GptRegistrationStatusText" Text="未登録" VerticalAlignment="Center" Margin="0,0,12,0" />
+                                        <Button x:Name="GptRegistrationButton" Content="GPTを開く" Click="OnGptRegistrationAction" Visibility="Collapsed" IsEnabled="False" />
+                                        <TextBlock Text="プラグイン:" VerticalAlignment="Center" Margin="16,0,6,0" />
+                                        <TextBlock x:Name="PluginRegistrationStatusText" Text="未登録" VerticalAlignment="Center" Margin="0,0,12,0" />
+                                        <Button x:Name="PluginRegistrationButton" Content="プラグインへ登録" Click="OnPluginRegistrationAction" IsEnabled="False" />
+                                        <Button x:Name="ChatActionsButton" Content="その他 ▾" Margin="8,0,0,0" Click="OnChatActions" IsEnabled="False">
+                                            <Button.ContextMenu>
+                                                <ContextMenu Placement="Bottom">
+                                                    <MenuItem Header="GPT会話URLを手入力" Click="OnGptConversationUrlChange" />
+                                                    <MenuItem Header="プラグイン会話URLを保存・変更" Click="OnPluginConversationUrlAction" />
+                                                    <Separator />
+                                                    <MenuItem x:Name="GptHandoffImportMenuItem" Header="旧GPTの要約を取り込む" Click="OnGptHandoffImportAction" />
+                                                    <MenuItem x:Name="PluginHandoffMenuItem" Header="プラグインへ引継ぎ" Click="OnPluginHandoffAction" />
+                                                </ContextMenu>
+                                            </Button.ContextMenu>
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
                             </Grid>
                         </GroupBox>
 
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
                             <CheckBox x:Name="OpenAfterCheckBox" Content="作成後にフォルダを開く" Margin="0,0,16,0" IsChecked="True" />
                             <CheckBox x:Name="DarkModeCheckBox" Content="ダークモード" IsChecked="{Binding DarkMode}" Checked="OnDarkModeToggled" Unchecked="OnDarkModeToggled" />
+                            <CheckBox x:Name="OutlookIncomingNotificationsCheckBox" Margin="16,0,0,0" Content="Outlook 受信通知"
+                                      ToolTip="対応中の案件にお客様やメーカーから新着メールが届いたら通知します。"
+                                      Checked="OnOutlookIncomingNotificationsToggled" Unchecked="OnOutlookIncomingNotificationsToggled" />
                         </StackPanel>
                     </StackPanel>
 
@@ -251,6 +309,7 @@
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="更新停滞の判定: 7日以上更新なし (未クローズのみ)" VerticalAlignment="Center" />
                             <Button x:Name="StatusRefreshButton" Content="再読み込み" Margin="16,0,0,0" Click="OnStatusRefresh" />
+                            <Button Content="Outlook 未対応一覧" Margin="8,0,0,0" Click="OnOutlookBacklogClick" />
                             <Button Content="受付メール DRY RUN" Margin="8,0,0,0" Click="OnAcceptanceDryRun" ToolTip="過去の受付メールを読み取りのみで確認します" />
                         </StackPanel>
                         <TextBlock x:Name="OutlookStatusRefreshLabel" Text="Outlook: 未確認" Margin="0,4,0,0" TextWrapping="Wrap" />

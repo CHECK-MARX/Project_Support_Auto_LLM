@@ -48,6 +48,7 @@ public sealed record OutlookStatusLine(string Text, OutlookMailReference? Mail =
 {
     public string? Explanation { get; init; }
     public bool IsInformational { get; init; }
+    public bool IsReviewed { get; init; }
 }
 
 public sealed record OutlookCaseMailStatus(
@@ -67,6 +68,7 @@ public sealed record OutlookCaseMailStatus(
     public OutlookStatusLine Notification { get; init; } = new(string.Empty);
     public DateTime? CheckedAtUtc { get; init; }
     public string RefreshError { get; init; } = string.Empty;
+    public OutlookPendingWork? PendingWork { get; init; }
 
     public static OutlookCaseMailStatus Message(string message) =>
         new(null, null, null, null, null, "UNAVAILABLE", new OutlookStatusLine(message), new OutlookStatusLine(string.Empty));
@@ -74,6 +76,7 @@ public sealed record OutlookCaseMailStatus(
 
 public static class OutlookCaseMailClassifier
 {
+    internal const string CustomerPendingSuffix = " / お客様未返信";
     private static readonly HashSet<string> PublicMailDomains = new(StringComparer.OrdinalIgnoreCase)
     {
         "gmail.com", "outlook.com", "hotmail.com", "yahoo.co.jp", "yahoo.com", "icloud.com",
@@ -142,18 +145,29 @@ public static class OutlookCaseMailClassifier
                 : candidate.IsInbound && candidate.Mail.Sender.Equals("noreply@salesforce.com", StringComparison.OrdinalIgnoreCase)
                 ? candidate.OriginalSender.Length > 0 ? [candidate.OriginalSender] : candidate.CopyAddresses
                 : candidate.Addresses.Concat(candidate.CopyAddresses);
-            var addresses = sourceAddresses
-                .Where(static address => !string.IsNullOrWhiteSpace(address))
-                .Select(static address => address.Trim().ToLowerInvariant())
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
             // A copied recipient is not proof of who authored a portal message.
             // Published support identities can supplement missing case contacts
             // only for an actual inbound sender or explicit outbound recipients.
             var senderProduct = !candidate.IsInbound || !candidate.Mail.Sender.Equals("noreply@salesforce.com", StringComparison.OrdinalIgnoreCase)
                 || candidate.OriginalSender.Length > 0 ? key.Product : null;
-            var matches = addresses.Select(address => ClassifyAddress(address, candidate.IsInbound ? incomingContacts : contacts,
-                candidate.IsRelayedOutbound ? key.Product : null, senderProduct, !candidate.IsInbound)).ToArray();
+            PartyMatch[] MatchAddresses(IEnumerable<string> addresses) => addresses
+                .Where(static address => !string.IsNullOrWhiteSpace(address))
+                .Select(static address => address.Trim().ToLowerInvariant())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Select(address => ClassifyAddress(address, candidate.IsInbound ? incomingContacts : contacts,
+                    candidate.IsRelayedOutbound ? key.Product : null, senderProduct, !candidate.IsInbound))
+                .ToArray();
+            var matches = MatchAddresses(sourceAddresses);
+            if (!candidate.IsInbound && !candidate.IsRelayedOutbound &&
+                matches.Any(static match => match.Party == Party.Unknown) &&
+                matches.All(static match => match.Party != Party.Manufacturer))
+            {
+                // Unknown CCs do not invalidate delivery to confirmed customer To recipients.
+                // Unknown To recipients or a known manufacturer anywhere remain ambiguous.
+                var directRecipients = MatchAddresses(candidate.Addresses);
+                if (directRecipients.Length > 0 && directRecipients.All(static match => match.Party == Party.Customer))
+                    matches = directRecipients;
+            }
             var parties = matches.Select(static match => match.Party).Distinct().ToArray();
             if (parties.Length != 1 || parties[0] == Party.Unknown)
             {
@@ -202,12 +216,15 @@ public static class OutlookCaseMailClassifier
                     ? "TOYO_SALESFORCE_CASE_NOTIFICATION" : "NO_MATCHING_MAIL",
                 SkippedSystemNotificationCount = caseCandidates.Count(static item => item.IsSystemNotification),
                 LatestAutomaticResponse = latestAutomatic?.Mail,
-                AutomaticResponseCount = automatic.Length
+                AutomaticResponseCount = automatic.Length,
+                PendingWork = new(),
             };
         }
 
         var customerNeedsReply = customerIn is not null && (customerOut is null || customerOut.Time < customerIn.Time);
+        var customerReplied = customerIn is not null && customerOut is not null && customerIn.Time < customerOut.Time;
         OutlookStatusLine primary, secondary = new(string.Empty);
+        DateTime? pendingCustomerAt = null, pendingManufacturerAt = null, pendingUnclassifiedAt = null;
         string state;
         if (latest == unclassified)
         {
@@ -221,6 +238,7 @@ public static class OutlookCaseMailClassifier
                         : "宛先を案件履歴の顧客・メーカー連絡先と照合できませんでした。ダブルクリックで対象メールを確認できます。"
             };
             state = "UNCLASSIFIED";
+            if (inbound) pendingUnclassifiedAt = latest.Time;
         }
         else if (latest == customerOut)
         {
@@ -233,6 +251,12 @@ public static class OutlookCaseMailClassifier
             var content = manufacturerContent[latest];
             if (content.ManufacturerMessageKind == OutlookManufacturerMessageKind.ProgressOnly)
             {
+                // A later manufacturer send is evidence of follow-up on the case.
+                // It is not evidence of a reply to the customer or of what was shared.
+                var manufacturerContactedAfterCustomer = customerNeedsReply && manufacturerOut is not null
+                    && customerIn!.Time < manufacturerOut.Time && manufacturerOut.Time < latest.Time;
+                var customerNeedsAttention = customerNeedsReply && !manufacturerContactedAfterCustomer;
+                if (customerNeedsAttention) pendingCustomerAt = customerIn!.Time;
                 primary = Line(latest, content.ManufacturerMessageSummary) with
                 {
                     IsInformational = true,
@@ -242,17 +266,30 @@ public static class OutlookCaseMailClassifier
                         && (manufacturerOut is null || item.Mail.Time > manufacturerOut.Time))
                     .MaxBy(static item => item.Mail.Time);
                 if (earlier is not null)
-                    secondary = Line(earlier.Mail, "以前のメーカー受信も要確認" + (customerNeedsReply ? " / お客様未返信" : string.Empty));
-                else if (customerNeedsReply) secondary = Line(customerIn!, "お客様未返信");
+                {
+                    pendingManufacturerAt = earlier.Mail.Time;
+                    secondary = Line(earlier.Mail, "以前のメーカー受信も要確認" + (customerNeedsAttention ? CustomerPendingSuffix : string.Empty));
+                }
+                else if (manufacturerContactedAfterCustomer)
+                    secondary = Line(manufacturerOut!, "お客様から受信 → メーカー連絡済み") with
+                    {
+                        IsInformational = true,
+                        Explanation = $"お客様からの受信（{FormatTime(customerIn!.Time, clock)}）後に、案件についてメーカーへ送信しています。お客様への直接返信は確認されていません。"
+                    };
+                else if (customerNeedsAttention) secondary = Line(customerIn!, "お客様未返信");
+                else if (customerReplied) secondary = Line(customerOut!, "お客様へ返信済み");
                 state = earlier is not null ? "MANUFACTURER_NEEDS_REPLY"
-                    : customerNeedsReply ? "CUSTOMER_NEEDS_REPLY" : "WAITING_MANUFACTURER_REPLY";
+                    : customerNeedsAttention ? "CUSTOMER_NEEDS_REPLY" : "WAITING_MANUFACTURER_REPLY";
             }
             else
             {
+                pendingManufacturerAt = latest.Time;
+                if (customerNeedsReply) pendingCustomerAt = customerIn!.Time;
                 primary = Line(latest, content.ManufacturerMessageKind == OutlookManufacturerMessageKind.ActionRequested
                     ? "メーカーから追加依頼（要確認）"
                     : (manufacturerOut is not null && manufacturerOut.Time < latest.Time ? "メーカーから返信" : "メーカーから受信") + "（内容確認）");
                 if (customerNeedsReply) secondary = Line(customerIn!, "お客様未返信");
+                else if (customerReplied) secondary = Line(customerOut!, "お客様へ返信済み");
                 state = customerNeedsReply ? "CUSTOMER_NEEDS_REPLY" : "MANUFACTURER_NEEDS_REPLY";
             }
         }
@@ -260,12 +297,13 @@ public static class OutlookCaseMailClassifier
         {
             if (customerNeedsReply)
             {
+                pendingCustomerAt = customerIn!.Time;
                 primary = Line(customerIn!, "お客様から受信");
                 var repliedToManufacturer = manufacturerIn is not null && manufacturerIn.Time < latest.Time;
                 secondary = Line(latest, repliedToManufacturer
-                    ? "メーカーへ返信済み / お客様未返信"
+                    ? "メーカーへ返信済み" + CustomerPendingSuffix
                     : matched.First(item => item.Mail == latest).IsRelayedOutbound
-                        ? "メーカーへ送信済み / お客様未返信" : "メーカーへ確認済み / お客様未返信");
+                        ? "メーカーへ送信済み" + CustomerPendingSuffix : "メーカーへ確認済み" + CustomerPendingSuffix);
                 state = "WAITING_MANUFACTURER_REPLY";
             }
             else
@@ -279,6 +317,7 @@ public static class OutlookCaseMailClassifier
         }
         else
         {
+            pendingCustomerAt = latest.Time;
             primary = Line(latest, "お客様から受信");
             state = "CUSTOMER_NEEDS_REPLY";
         }
@@ -289,7 +328,8 @@ public static class OutlookCaseMailClassifier
             SkippedSystemNotificationCount = caseCandidates.Count(static item => item.IsSystemNotification),
             LatestAutomaticResponse = latestAutomatic?.Mail,
             AutomaticResponseCount = automatic.Length,
-            Notification = notification
+            Notification = notification,
+            PendingWork = new(pendingCustomerAt, pendingManufacturerAt, pendingUnclassifiedAt),
         };
     }
 

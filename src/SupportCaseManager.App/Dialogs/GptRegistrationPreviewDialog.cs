@@ -13,6 +13,7 @@ public enum GptRegistrationPreviewAction
     Cancel,
     CreateNew,
     LinkExisting,
+    CopyForManual,
 }
 
 public sealed class GptRegistrationPreviewDialog : Window
@@ -26,9 +27,12 @@ public sealed class GptRegistrationPreviewDialog : Window
         string targetDisplayName,
         string supportId,
         string caseKey,
-        string brief)
+        string brief,
+        string? pluginNotice = null,
+        bool openLinkedPlugin = false)
     {
-        Title = "GPT登録内容プレビュー";
+        var pluginMode = pluginNotice is not null;
+        Title = pluginMode ? "プラグイン案件内容プレビュー" : "GPT登録内容プレビュー";
         Width = 900;
         Height = 720;
         MinWidth = 720;
@@ -36,6 +40,7 @@ public sealed class GptRegistrationPreviewDialog : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
         var root = new Grid { Margin = new Thickness(16) };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -47,6 +52,16 @@ public sealed class GptRegistrationPreviewDialog : Window
         };
         root.Children.Add(summary);
 
+        var handoffNotice = new TextBlock
+        {
+            Text = pluginNotice ?? string.Empty,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 10),
+            Visibility = pluginMode ? Visibility.Visible : Visibility.Collapsed,
+        };
+        Grid.SetRow(handoffNotice, 1);
+        root.Children.Add(handoffNotice);
+
         briefBox = new TextBox
         {
             Text = brief,
@@ -56,7 +71,7 @@ public sealed class GptRegistrationPreviewDialog : Window
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
         };
-        Grid.SetRow(briefBox, 1);
+        Grid.SetRow(briefBox, 2);
         root.Children.Add(briefBox);
 
         var buttons = new StackPanel
@@ -65,8 +80,18 @@ public sealed class GptRegistrationPreviewDialog : Window
             HorizontalAlignment = HorizontalAlignment.Right,
             Margin = new Thickness(0, 12, 0, 0),
         };
-        buttons.Children.Add(CreateButton("新しいGPTチャットを登録", GptRegistrationPreviewAction.CreateNew, isDefault: true));
-        buttons.Children.Add(CreateButton("既存GPTチャットを紐付け", GptRegistrationPreviewAction.LinkExisting));
+        var createLabel = openLinkedPlugin
+            ? "自動で引き継ぐ"
+            : pluginMode ? "自動で送信・登録" : "新しいGPTチャットを登録";
+        buttons.Children.Add(CreateButton(createLabel, GptRegistrationPreviewAction.CreateNew, isDefault: true));
+        if (pluginMode)
+        {
+            buttons.Children.Add(CreateButton("手動で引き継ぐ", GptRegistrationPreviewAction.CopyForManual));
+        }
+        if (!openLinkedPlugin)
+        {
+            buttons.Children.Add(CreateButton("既存チャットのURLを登録", GptRegistrationPreviewAction.LinkExisting));
+        }
         var cancel = new Button
         {
             Content = "キャンセル",
@@ -75,7 +100,7 @@ public sealed class GptRegistrationPreviewDialog : Window
             IsCancel = true,
         };
         buttons.Children.Add(cancel);
-        Grid.SetRow(buttons, 2);
+        Grid.SetRow(buttons, 3);
         root.Children.Add(buttons);
 
         Content = root;
@@ -92,9 +117,10 @@ public sealed class GptRegistrationPreviewDialog : Window
         };
         button.Click += (_, _) =>
         {
-            if (action == GptRegistrationPreviewAction.CreateNew && string.IsNullOrWhiteSpace(ApprovedBrief))
+            if (action is (GptRegistrationPreviewAction.CreateNew or GptRegistrationPreviewAction.CopyForManual) &&
+                string.IsNullOrWhiteSpace(ApprovedBrief))
             {
-                MessageBox.Show(this, "GPT登録内容を入力してください。", "入力確認", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(this, "送信内容を入力してください。", "入力確認", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
 
@@ -111,11 +137,11 @@ public sealed class GptConversationLinkDialog : Window
 
     public string ConversationUrl => urlBox.Text.Trim();
 
-    public GptConversationLinkDialog(string? initialUrl = null)
+    public GptConversationLinkDialog(string? initialUrl = null, string? dialogTitle = null, string? notice = null)
     {
-        Title = "既存GPTチャットを紐付け";
+        Title = dialogTitle ?? "既存GPTチャットを紐付け";
         Width = 700;
-        Height = 180;
+        SizeToContent = SizeToContent.Height;
         MinWidth = 560;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ResizeMode = ResizeMode.NoResize;
@@ -125,7 +151,13 @@ public sealed class GptConversationLinkDialog : Window
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        root.Children.Add(new TextBlock { Text = "ChatGPT Conversation URL" });
+        root.Children.Add(new TextBlock
+        {
+            Text = string.IsNullOrWhiteSpace(notice)
+                ? "ChatGPTで開いた会話のURLを貼り付けてください。"
+                : $"{notice}\nChatGPTで開いた会話のURLを貼り付けてください。",
+            TextWrapping = TextWrapping.Wrap,
+        });
         urlBox = new TextBox
         {
             Text = initialUrl ?? string.Empty,
@@ -140,13 +172,13 @@ public sealed class GptConversationLinkDialog : Window
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
         };
-        var link = new Button { Content = "紐付け", Width = 100, IsDefault = true };
+        var link = new Button { Content = "保存", Width = 100, IsDefault = true };
         var cancel = new Button { Content = "キャンセル", Width = 100, Margin = new Thickness(8, 0, 0, 0), IsCancel = true };
         link.Click += (_, _) =>
         {
             if (!SupportCaseManager.App.ChatGpt.GptConversationUrl.TryValidateConversation(ConversationUrl, out _))
             {
-                MessageBox.Show(this, "Conversation URLは https://chatgpt.com/c/... 形式で指定してください。", "入力エラー", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(this, SupportCaseManager.App.ChatGpt.GptConversationUrl.InputHelp, "入力エラー", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
@@ -157,5 +189,10 @@ public sealed class GptConversationLinkDialog : Window
         Grid.SetRow(buttons, 2);
         root.Children.Add(buttons);
         Content = root;
+        Loaded += (_, _) =>
+        {
+            urlBox.Focus();
+            urlBox.SelectAll();
+        };
     }
 }

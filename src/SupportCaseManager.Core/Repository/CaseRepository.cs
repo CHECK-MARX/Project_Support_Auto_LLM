@@ -353,6 +353,7 @@ public sealed class CaseRepository
             if (persisted is not null)
             {
                 folder.GptRegistration = persisted.GptRegistration.Clone();
+                folder.PluginRegistration = persisted.PluginRegistration.Clone();
             }
         }
 

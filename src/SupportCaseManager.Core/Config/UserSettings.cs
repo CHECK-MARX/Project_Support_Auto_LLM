@@ -6,6 +6,11 @@ public sealed class UserSettings
 {
     public string BasePath { get; set; } = string.Empty;
     public bool DarkMode { get; set; } = true;
+    public bool OutlookIncomingNotificationsEnabled { get; set; }
+    public List<string> OutlookReviewedMailKeys { get; set; } = new();
+    public int OutlookBacklogInactivityDays { get; set; }
+    public bool OutlookBacklogIncludeEarlyCases { get; set; }
+    public Dictionary<string, System.DateTimeOffset> OutlookInactivityReviewedAt { get; set; } = new();
     public List<int> WindowGeometry { get; set; } = new();
     public List<int> SplitterState { get; set; } = new();
     public List<string> RecentCases { get; set; } = new();

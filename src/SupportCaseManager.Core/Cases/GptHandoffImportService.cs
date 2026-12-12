@@ -71,7 +71,7 @@ public static class GptHandoffParser
         error = string.Empty;
         if (string.IsNullOrWhiteSpace(clipboardText))
         {
-            error = "GPTで生成された引継ぎ情報をコピーしてから取り込んでください。";
+            error = "作成済みの引継ぎ要約をコピーしてから取り込んでください。";
             return false;
         }
 
@@ -320,9 +320,9 @@ public static class GptHandoffParser
         value.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
 
     private const string MissingMarkersMessage =
-        "コピーしたテキストにGPT引継ぎ情報の開始・終了マーカーを確認できません。" +
-        "「GPT引継ぎ情報を作成」で生成された回答のコードブロック全体をコピーして、もう一度取り込んでください。" +
-        "必要な範囲: <<<AI_HANDOFF_V1>>> から <<<END_AI_HANDOFF_V1>>> まで。";
+        "コピーしたテキストに引継ぎ要約の開始・終了マーカーがそろっていません。\n" +
+        "作成済みの要約がある場合は、コードブロック全体をコピーして、もう一度取り込んでください。\n" +
+        $"必要な範囲は {GptHandoffFormat.StartMarker} から {GptHandoffFormat.EndMarker} までです。";
 
     private static string NormalizeClipboardMarkers(string value) =>
         string.Join('\n', NormalizeNewlines(value).Split('\n').Select(static line =>

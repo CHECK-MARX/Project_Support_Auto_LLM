@@ -12,6 +12,9 @@ internal static class OutlookManufacturerContent
         Options);
     private static readonly Regex JapaneseEscalation = new(
         @"^(?:(?:本件|この件|お問い合わせ|本チケット)を)?(?<team>(?:担当|専門|開発|技術|上位)(?:部門|チーム)|[A-Za-z][A-Za-z0-9 -]{0,30}チーム)(?:へ|に)(?:引き継ぎました|引き継いでおります|エスカレーションしました|エスカレーションしております)[。！]?$", Options);
+    private static readonly Regex EscalationFollowUp = new(
+        @"^They will (?:review|investigate|look into) (?:it|this|(?:this|the) (?:case|issue|request)) and (?:get back to you|follow up with you|contact you|update you)(?: (?:soon|shortly))?[.!]?$",
+        Options);
 
     internal static (OutlookManufacturerMessageKind Kind, string Summary) Classify(string body)
     {
@@ -55,17 +58,21 @@ internal static class OutlookManufacturerContent
                 var escalation = Escalation.Match(value);
                 if (!escalation.Success) escalation = JapaneseEscalation.Match(value);
                 if (escalation.Success) { team = escalation.Groups["team"].Value; continue; }
+                if (team is not null && EscalationFollowUp.IsMatch(value)) continue;
                 if (Regex.IsMatch(value, @"^(?:We are (?:still )?(?:investigating|looking into) (?:this|the|your) (?:issue|case|request)|現在[、,]?(?:引き続き)?調査中です)[.。]?$", Options))
                 { investigating = true; continue; }
-                if (Regex.IsMatch(value, @"^(?:(?:Hi|Hello|Dear) [\p{L} .'-]{1,60},?|Thank you for contacting [\p{L} -]{1,60} support team[.!]?|(?:Thank you for|We appreciate) your patience[.!]?|We appreciate your patience and (?:are )?happy to assist you further[.!]?|We will (?:keep you updated|update you (?:once|as soon as) we (?:have|receive) (?:an update|more information))[.!]?|進展があり次第ご連絡(?:します|いたします)[。]?|お待ちいただきありがとうございます[。]?)$", Options)) continue;
+                if (Regex.IsMatch(value, @"^(?:(?:Hi|Hello)(?: [\p{L} .'-]{1,60})?[,!]?|Dear [\p{L} .'-]{1,60},?|Thank you for contacting [\p{L} -]{1,60} support team[.!]?|(?:Thank you for|We appreciate) your patience[.!]?|We appreciate your patience and (?:are )?happy to assist you further[.!]?|We will (?:keep you updated|update you (?:once|as soon as) we (?:have|receive) (?:an update|more information))[.!]?|進展があり次第ご連絡(?:します|いたします)[。]?|お待ちいただきありがとうございます[。]?)$", Options)) continue;
                 // Unknown content can be a technical answer, a condition, a request,
                 // or a deadline. Keep the ordinary review-required classification.
                 return (OutlookManufacturerMessageKind.Unclassified, string.Empty);
             }
         }
         return team is not null
-            ? (OutlookManufacturerMessageKind.ProgressOnly, $"メーカー内引継ぎ: {team}（進捗連絡・回答待ち）")
-            : investigating ? (OutlookManufacturerMessageKind.ProgressOnly, "メーカー調査中（進捗連絡・回答待ち）")
+            ? (OutlookManufacturerMessageKind.ProgressOnly, $"メーカー回答待ち（{ShortTeamName(team)}）")
+            : investigating ? (OutlookManufacturerMessageKind.ProgressOnly, "メーカー回答待ち（調査中）")
             : (OutlookManufacturerMessageKind.Unclassified, string.Empty);
     }
+
+    private static string ShortTeamName(string team) =>
+        Regex.IsMatch(team, @"^(?:app[ -]?sec|application security) team$", Options) ? "AppSec" : team;
 }

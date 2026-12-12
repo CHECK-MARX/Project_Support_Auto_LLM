@@ -95,6 +95,9 @@ public partial class MainWindow : Window
     private int _closedSearchLoadingVersion = -1;
     private CancellationTokenSource? _statusRefreshCts;
     private CancellationTokenSource? _outlookStatusCts;
+    private CancellationTokenSource? _caseDetailOutlookCts;
+    private OutlookCaseKey? _caseDetailOutlookKey;
+    private readonly OutlookCaseRowStatus _caseDetailOutlook = new();
     private int _outlookStatusVersion;
     private bool _outlookStatusRefreshInProgress;
     private bool _outlookStatusRefreshPending;
@@ -145,7 +148,7 @@ public partial class MainWindow : Window
     {
         _viewModel = viewModel;
         _outlookSearchService = outlookSearchService ?? new OutlookSearchService();
-        _outlookCaseStatusService = outlookCaseStatusService ?? new OutlookCaseStatusService();
+        _outlookCaseStatusService = outlookCaseStatusService ?? new OutlookCaseStatusService(logger: viewModel.Logger);
         _chatGptHistorySearchService = chatGptHistorySearchService ?? new ChatGptHistorySearchService();
         _productGptTargetResolver = productGptTargetResolver ?? new ProductGptTargetResolver();
         _gptCaseRegistrationService = gptCaseRegistrationService ??
@@ -155,9 +158,14 @@ public partial class MainWindow : Window
         _repository = viewModel.Repository;
         _logger = viewModel.Logger;
         _settings = viewModel.Settings;
+        _outlookReviewedMailKeys.UnionWith(_settings.OutlookReviewedMailKeys);
 
         DataContext = _viewModel;
         InitializeComponent();
+        CaseDetailOutlookPanel.DataContext = _caseDetailOutlook;
+#if MIGRATION_TEST_BUILD
+        Title = "サポート受付ディレクトリ作成ツール (WPF) [移行テスト版・プラグイン登録 v10]";
+#endif
         SourceInitialized += OnSourceInitializedForCloseTrace;
         Closing += OnClosingForCloseTrace;
         Closed += OnClosed;
@@ -236,6 +244,7 @@ public partial class MainWindow : Window
 
         StartCaseTabPreload();
         StartAcceptanceMonitoring();
+        StartOutlookIncomingNotifications();
     }
 
     protected override void OnClosed(EventArgs e)
@@ -248,6 +257,8 @@ public partial class MainWindow : Window
             SaveDirectoryScanCache();
             _outlookStatusTimer.Stop();
             _outlookStatusTimer.Tick -= OnOutlookStatusTimerTick;
+            StopOutlookIncomingNotifications();
+            CancelCaseDetailOutlookRefresh();
             _acceptanceCts?.Cancel();
             _acceptanceCts?.Dispose();
             _acceptanceCts = null;
@@ -431,6 +442,7 @@ public partial class MainWindow : Window
                 GptTargetKey = product.GptTargetKey,
                 GptTargetDisplayName = product.GptTargetDisplayName,
                 GptLaunchUrl = product.GptLaunchUrl,
+                PluginDisplayName = product.PluginDisplayName,
                 IsEnabled = product.IsEnabled,
                 SortOrder = product.SortOrder,
                 NoteTemplates = NormalizeTemplates(product.NoteTemplates ?? new List<Dictionary<string, string>>()),
@@ -686,6 +698,7 @@ public partial class MainWindow : Window
             GptTargetKey = dialog.GptTargetKey,
             GptTargetDisplayName = dialog.GptTargetDisplayName,
             GptLaunchUrl = dialog.GptLaunchUrl,
+            PluginDisplayName = dialog.PluginDisplayName,
             IsEnabled = dialog.IsProductEnabled,
             SortOrder = dialog.SortOrder,
             NoteTemplates = new List<Dictionary<string, string>>(),
@@ -731,6 +744,7 @@ public partial class MainWindow : Window
             GptTargetKey = entry.GptTargetKey,
             GptTargetDisplayName = entry.GptTargetDisplayName,
             GptLaunchUrl = entry.GptLaunchUrl,
+            PluginDisplayName = entry.PluginDisplayName,
             IsEnabled = entry.IsEnabled,
             SortOrder = entry.SortOrder,
         })
@@ -751,6 +765,7 @@ public partial class MainWindow : Window
         entry.GptTargetKey = dialog.GptTargetKey;
         entry.GptTargetDisplayName = dialog.GptTargetDisplayName;
         entry.GptLaunchUrl = dialog.GptLaunchUrl;
+        entry.PluginDisplayName = dialog.PluginDisplayName;
         entry.IsEnabled = dialog.IsProductEnabled;
         entry.SortOrder = dialog.SortOrder;
         ProductGrid.Items.Refresh();
@@ -852,6 +867,7 @@ public partial class MainWindow : Window
             GptTargetKey = dialog.GptTargetKey,
             GptTargetDisplayName = dialog.GptTargetDisplayName,
             GptLaunchUrl = dialog.GptLaunchUrl,
+            PluginDisplayName = dialog.PluginDisplayName,
             IsEnabled = dialog.IsProductEnabled,
             SortOrder = dialog.SortOrder,
             NoteTemplates = new List<Dictionary<string, string>>(),
@@ -878,6 +894,7 @@ public partial class MainWindow : Window
                 GptTargetKey = entry.GptTargetKey?.Trim() ?? string.Empty,
                 GptTargetDisplayName = entry.GptTargetDisplayName?.Trim() ?? string.Empty,
                 GptLaunchUrl = entry.GptLaunchUrl?.Trim() ?? string.Empty,
+                PluginDisplayName = entry.PluginDisplayName?.Trim() ?? string.Empty,
                 IsEnabled = entry.IsEnabled,
                 SortOrder = entry.SortOrder,
                 NoteTemplates = NormalizeTemplates(entry.NoteTemplates ?? new List<Dictionary<string, string>>()),
@@ -903,6 +920,7 @@ public partial class MainWindow : Window
                 GptTargetKey = entry.GptTargetKey,
                 GptTargetDisplayName = entry.GptTargetDisplayName,
                 GptLaunchUrl = entry.GptLaunchUrl,
+                PluginDisplayName = entry.PluginDisplayName,
                 IsEnabled = entry.IsEnabled,
                 SortOrder = entry.SortOrder,
                 NoteTemplates = entry.NoteTemplates ?? new List<Dictionary<string, string>>(),
@@ -953,13 +971,18 @@ public partial class MainWindow : Window
 
     private void OnOutlookStatusTimerTick(object? sender, EventArgs e)
     {
-        if (IsStatusTabVisible()) _ = RefreshOutlookStatusAsync(force: false);
+        PollOutlookCaseStatuses();
         _ = RefreshAcceptanceAsync();
     }
 
     private async Task RefreshOutlookStatusAsync(bool force)
     {
-        if (!IsStatusTabVisible() || _openCases.Count == 0) return;
+        if (!IsStatusTabVisible() && !_outlookIncoming.IsEnabled && _outlookBacklogDialog is null) return;
+        if (_openCases.Count == 0)
+        {
+            UpdateOutlookBacklog();
+            return;
+        }
         if (_outlookStatusRefreshInProgress)
         {
             _outlookStatusRefreshPending |= force;
@@ -974,6 +997,7 @@ public partial class MainWindow : Window
         var keys = _openCases.Select(static row => new OutlookCaseKey(row.ProductName, row.SupportNumber, row.FolderPath))
             .Distinct().ToArray();
         OutlookStatusRefreshLabel.Text = "Outlookを確認中（前回の確認結果はそのまま表示します）";
+        UpdateOutlookBacklog(refreshing: true);
         try
         {
             var statuses = await _outlookCaseStatusService.RefreshAsync(keys, force, token);
@@ -981,10 +1005,11 @@ public partial class MainWindow : Window
             foreach (var row in _openCases)
             {
                 var key = new OutlookCaseKey(row.ProductName, row.SupportNumber, row.FolderPath);
-                if (statuses.TryGetValue(key, out var status)) row.Outlook.Set(status);
+                if (statuses.TryGetValue(key, out var status)) SetOutlookRowStatus(row.Outlook, key, status);
             }
-            var checkedAt = statuses.Values.Max(static item => item.CheckedAtUtc);
+            var checkedAt = statuses.Values.Select(static item => item.CheckedAtUtc).DefaultIfEmpty().Max();
             var unavailable = statuses.Values.Count(static item => item.WorkflowState == "UNAVAILABLE" || item.RefreshError.Length > 0);
+            _outlookStatusTimer.Interval = unavailable > 0 ? TimeSpan.FromSeconds(30) : TimeSpan.FromSeconds(120);
             OutlookStatusRefreshLabel.Text = checkedAt is null ? "Outlookの確認結果を取得できませんでした（再読み込みで再試行）"
                 : $"Outlook確認: {checkedAt.Value.ToLocalTime():MM/dd HH:mm:ss}"
                     + (unavailable > 0 ? $" / {unavailable}件は再取得・保存に注意: "
@@ -993,15 +1018,21 @@ public partial class MainWindow : Window
             foreach (var row in _staleCases)
             {
                 var key = new OutlookCaseKey(row.ProductName, row.SupportNumber, row.FolderPath);
-                if (statuses.TryGetValue(key, out var status)) row.Outlook.Set(status);
+                if (statuses.TryGetValue(key, out var status)) SetOutlookRowStatus(row.Outlook, key, status);
             }
+            if (_caseDetailOutlookKey is { } detailKey && statuses.TryGetValue(detailKey, out var detailStatus))
+                SetOutlookRowStatus(_caseDetailOutlook, detailKey, detailStatus);
+            UpdateOutlookBacklog();
+            PublishOutlookIncomingNotifications(statuses);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
             _logger.Error("Failed to refresh Outlook case statuses", ex);
+            _outlookStatusTimer.Interval = TimeSpan.FromSeconds(30);
             if (version != _outlookStatusVersion) return;
             OutlookStatusRefreshLabel.Text = "Outlookの更新に失敗しました（前回の確認結果を表示しています）";
+            UpdateOutlookBacklog(failed: true);
         }
         finally
         {
@@ -1027,6 +1058,7 @@ public partial class MainWindow : Window
         {
             OpenCaseEntry row => new OutlookCaseKey(row.ProductName, row.SupportNumber, row.FolderPath),
             StaleCaseEntry row => new OutlookCaseKey(row.ProductName, row.SupportNumber, row.FolderPath),
+            OutlookCaseRowStatus detail when ReferenceEquals(detail, _caseDetailOutlook) => _caseDetailOutlookKey,
             _ => null,
         };
         if (key is null) return;
@@ -1049,14 +1081,26 @@ public partial class MainWindow : Window
         OutlookStatusRefreshLabel.Text = $"Outlookを再確認中: {currentKey.NormalizedSupportId}（前回結果を表示）";
         try
         {
-            var status = await _outlookCaseStatusService.RefreshAfterStatusChangeAsync(previousKey, currentKey);
+            var refresh = _outlookCaseStatusService.RefreshAfterStatusChangeAsync(previousKey, currentKey);
+            if (_caseDetailOutlookKey == currentKey &&
+                _outlookCaseStatusService.TryGetCachedStatus(currentKey, out var previousStatus))
+                SetOutlookRowStatus(_caseDetailOutlook, currentKey, previousStatus);
+            var status = await refresh;
             if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
             // Rows may have been rebuilt while Outlook was being read. Only the
             // exact new path can receive this result; later status edits win.
             foreach (var row in _openCases)
-                if (new OutlookCaseKey(row.ProductName, row.SupportNumber, row.FolderPath) == currentKey) row.Outlook.Set(status);
+                if (new OutlookCaseKey(row.ProductName, row.SupportNumber, row.FolderPath) == currentKey)
+                    SetOutlookRowStatus(row.Outlook, currentKey, status);
             foreach (var row in _staleCases)
-                if (new OutlookCaseKey(row.ProductName, row.SupportNumber, row.FolderPath) == currentKey) row.Outlook.Set(status);
+                if (new OutlookCaseKey(row.ProductName, row.SupportNumber, row.FolderPath) == currentKey)
+                    SetOutlookRowStatus(row.Outlook, currentKey, status);
+            if (_caseDetailOutlookKey == currentKey) SetOutlookRowStatus(_caseDetailOutlook, currentKey, status);
+            if (_outlookBacklogDialog is not null)
+            {
+                if (_statusTabDirty) PollOutlookCaseStatuses();
+                else UpdateOutlookBacklog(refreshing: _outlookStatusRefreshInProgress);
+            }
             OutlookStatusRefreshLabel.Text = status.RefreshError.Length > 0 || status.WorkflowState == "UNAVAILABLE"
                 ? $"Outlook再確認: {currentKey.NormalizedSupportId} / " + (status.RefreshError.Length > 0 ? status.RefreshError + "（前回結果を表示）" : status.Primary.Text)
                 : $"Outlook再確認: {currentKey.NormalizedSupportId} / {status.CheckedAtUtc?.ToLocalTime():MM/dd HH:mm:ss}";
@@ -1067,6 +1111,54 @@ public partial class MainWindow : Window
             _logger.Error("Failed to refresh Outlook after case status change", ex);
             if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
                 OutlookStatusRefreshLabel.Text = $"Outlook再確認に失敗: {currentKey.NormalizedSupportId}（案件ステータスの更新は完了しています）";
+        }
+    }
+
+    private void ShowCaseDetailOutlook(OutlookCaseKey? key, bool refresh = true)
+    {
+        CancelCaseDetailOutlookRefresh();
+        _caseDetailOutlookKey = key is { NormalizedSupportId.Length: > 0 } ? key : null;
+        CaseDetailOutlookPanel.Visibility = _caseDetailOutlookKey is null ? Visibility.Collapsed : Visibility.Visible;
+        if (_caseDetailOutlookKey is not { } currentKey) return;
+
+        SetOutlookRowStatus(_caseDetailOutlook, currentKey, _outlookCaseStatusService.TryGetCachedStatus(currentKey, out var cachedStatus)
+            ? cachedStatus : OutlookCaseMailStatus.Message("Outlookを確認中…"));
+        if (refresh)
+        {
+            _caseDetailOutlookCts = new CancellationTokenSource();
+            _ = RefreshCaseDetailOutlookAsync(currentKey, _caseDetailOutlookCts.Token);
+        }
+    }
+
+    private void CancelCaseDetailOutlookRefresh()
+    {
+        _caseDetailOutlookCts?.Cancel();
+        _caseDetailOutlookCts?.Dispose();
+        _caseDetailOutlookCts = null;
+    }
+
+    private async Task RefreshCaseDetailOutlookAsync(OutlookCaseKey key, CancellationToken token)
+    {
+        try
+        {
+            var statuses = await _outlookCaseStatusService.RefreshAsync([key], force: false, token);
+            if (!token.IsCancellationRequested && _caseDetailOutlookKey == key && statuses.TryGetValue(key, out var status))
+            {
+                SetOutlookRowStatus(_caseDetailOutlook, key, status);
+                UpdateOutlookBacklog(refreshing: _outlookStatusRefreshInProgress || _isRefreshingStatusTab);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            _logger.Error("Failed to refresh selected case Outlook status", ex);
+            if (!token.IsCancellationRequested && _caseDetailOutlookKey == key)
+            {
+                const string message = "Outlook状況を取得できません";
+                SetOutlookRowStatus(_caseDetailOutlook, key, _outlookCaseStatusService.TryGetCachedStatus(key, out var cached) && cached.CheckedAtUtc is not null
+                    ? cached with { RefreshError = message }
+                    : OutlookCaseMailStatus.Message(message));
+            }
         }
     }
 
@@ -1107,12 +1199,12 @@ public partial class MainWindow : Window
         return ClosedContentGrid.Visibility == Visibility.Visible;
     }
 
-    private void EnsureStatusTabData(bool force = false)
+    private void EnsureStatusTabData(bool force = false, bool showProgress = true)
     {
         if (_isRefreshingStatusTab && !force) return;
         if (force || _statusTabDirty || (DateTime.UtcNow - _statusTabRefreshedAtUtc) > TabRefreshCacheLifetime)
         {
-            RefreshStatusTab();
+            RefreshStatusTab(showProgress);
         }
     }
 
@@ -1727,15 +1819,17 @@ public partial class MainWindow : Window
         MessageBox.Show(this, $"整理完了: 移動 {moved} / スキップ {skipped} / 失敗 {failed}", "完了", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
-    private async void RefreshStatusTab()
+    private async void RefreshStatusTab(bool showProgress)
     {
         var requestVersion = Interlocked.Increment(ref _statusRefreshVersion);
         _statusRefreshCts?.Cancel();
         _statusRefreshCts?.Dispose();
         _statusRefreshCts = new CancellationTokenSource();
         var token = _statusRefreshCts.Token;
-        var loadingVersion = StartLoading("ステータスタブを読み込み中...");
-        IProgress<LoadProgress> progress = new Progress<LoadProgress>(item => ReportLoading(loadingVersion, item.Percent, item.Message));
+        var loadingVersion = showProgress ? StartLoading("ステータスタブを読み込み中...") : -1;
+        IProgress<LoadProgress>? progress = showProgress
+            ? new Progress<LoadProgress>(item => ReportLoading(loadingVersion, item.Percent, item.Message))
+            : null;
 
         _isRefreshingStatusTab = true;
 
@@ -1748,6 +1842,7 @@ public partial class MainWindow : Window
             }
 
             ApplyStatusTabSnapshot(snapshot);
+            if (showProgress && IsStatusTabVisible()) _viewModel.StatusMessage = snapshot.StatusMessage;
             _statusTabDirty = false;
             _statusTabRefreshedAtUtc = DateTime.UtcNow;
             var forceOutlook = _forceOutlookStatusRefresh;
@@ -1761,7 +1856,9 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             _logger.Error("Failed to refresh status tab", ex);
-            _viewModel.StatusMessage = $"ステータス更新に失敗しました: {ex.Message}";
+            UpdateOutlookBacklog(failed: true);
+            if (showProgress && IsStatusTabVisible())
+                _viewModel.StatusMessage = $"ステータス更新に失敗しました: {ex.Message}";
         }
         finally
         {
@@ -1770,7 +1867,7 @@ public partial class MainWindow : Window
                 _isRefreshingStatusTab = false;
             }
 
-            StopLoading(loadingVersion);
+            if (showProgress) StopLoading(loadingVersion);
         }
     }
 
@@ -1887,6 +1984,8 @@ public partial class MainWindow : Window
                     Status = displayStatus,
                     LastUpdatedDisplay = FormatDate(record.LastUpdated),
                     FolderPath = NormalizePath(record.FolderPath),
+                    CreatedAt = DateTime.TryParseExact(record.CreatedOn, "yyyyMMdd", CultureInfo.InvariantCulture,
+                        DateTimeStyles.None, out var createdAt) ? createdAt : null,
                 });
             }
 
@@ -2021,15 +2120,17 @@ public partial class MainWindow : Window
 
         foreach (var item in snapshot.OpenCases)
         {
-            if (_outlookCaseStatusService.TryGetCachedStatus(new(item.ProductName, item.SupportNumber, item.FolderPath), out var status))
-                item.Outlook.Set(status);
+            var key = new OutlookCaseKey(item.ProductName, item.SupportNumber, item.FolderPath);
+            if (_outlookCaseStatusService.TryGetCachedStatus(key, out var status))
+                SetOutlookRowStatus(item.Outlook, key, status);
             _openCases.Add(item);
         }
 
         foreach (var item in snapshot.StaleCases)
         {
-            if (_outlookCaseStatusService.TryGetCachedStatus(new(item.ProductName, item.SupportNumber, item.FolderPath), out var status))
-                item.Outlook.Set(status);
+            var key = new OutlookCaseKey(item.ProductName, item.SupportNumber, item.FolderPath);
+            if (_outlookCaseStatusService.TryGetCachedStatus(key, out var status))
+                SetOutlookRowStatus(item.Outlook, key, status);
             _staleCases.Add(item);
         }
 
@@ -2044,10 +2145,8 @@ public partial class MainWindow : Window
         {
             _settings.Statuses = snapshot.NextStatuses;
             _config.Save(_settings);
-            RefreshStatusOptions();
+            RefreshStatusOptions(StatusComboBox.Text);
         }
-
-        _viewModel.StatusMessage = snapshot.StatusMessage;
     }
 
     private void RefreshProductNameOptions()
@@ -3608,6 +3707,7 @@ public partial class MainWindow : Window
         }
 
         record.GptRegistration = FindExistingGptRegistration(record, product.BasePath, product.ClosedPath);
+        record.PluginRegistration = FindExistingPluginRegistration(record, product.BasePath, product.ClosedPath);
 
         Directory.CreateDirectory(Path.GetDirectoryName(newPath)!);
 
@@ -3740,6 +3840,7 @@ public partial class MainWindow : Window
         }
 
         record.GptRegistration = FindExistingGptRegistration(record, sourceProduct.BasePath, sourceProduct.ClosedPath);
+        record.PluginRegistration = FindExistingPluginRegistration(record, sourceProduct.BasePath, sourceProduct.ClosedPath);
 
         Directory.CreateDirectory(Path.GetDirectoryName(newPath)!);
         if (Directory.Exists(newPath))
@@ -4067,6 +4168,7 @@ public partial class MainWindow : Window
         }
 
         record.GptRegistration = FindExistingGptRegistration(record, product.BasePath, product.ClosedPath);
+        record.PluginRegistration = FindExistingPluginRegistration(record, product.BasePath, product.ClosedPath);
 
         var category = ResolveCategoryFromFolder(baseRoot, closedRoot, folderPath, record.Category);
         var targetDir = useYearFolder
@@ -4541,6 +4643,7 @@ public partial class MainWindow : Window
     private void OnNewCase(object sender, RoutedEventArgs e)
     {
         _currentCase = null;
+        ShowCaseDetailOutlook(null);
         CompanyTextBox.Text = string.Empty;
         SupportTextBox.Text = string.Empty;
         CreatedDatePicker.SelectedDate = DateTime.Today;
@@ -4955,8 +5058,9 @@ public partial class MainWindow : Window
             RefreshView();
             MarkStatusAndClosedTabsDirty();
             var outlookProduct = _activeProduct?.Name ?? ResolveProductNameFromFolder(updated.FolderPath);
-            _ = RefreshChangedCaseOutlookAsync(new(outlookProduct, previousSupportId, folder),
-                new(outlookProduct, updated.SupportNumber, updated.FolderPath));
+            var currentOutlookKey = new OutlookCaseKey(outlookProduct, updated.SupportNumber, updated.FolderPath);
+            ShowCaseDetailOutlook(currentOutlookKey, refresh: false);
+            _ = RefreshChangedCaseOutlookAsync(new(outlookProduct, previousSupportId, folder), currentOutlookKey);
             MessageBox.Show(this, "ステータスを更新しました。", "完了", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception ex)
@@ -5673,7 +5777,9 @@ public partial class MainWindow : Window
 
     private GptHandoffContext BuildGptHandoffContext()
     {
-        var registration = _currentCase?.GptRegistration;
+        var registration = _currentCase?.PluginRegistration.IsRegistered == true
+            ? _currentCase.PluginRegistration
+            : _currentCase?.GptRegistration;
         if (registration is null)
         {
             return new GptHandoffContext();
@@ -5751,6 +5857,9 @@ public partial class MainWindow : Window
         EnsureCaseNotes(record);
         UpdateNoteFileLabel();
         UpdateGptRegistrationUi();
+        var outlookProduct = ResolveProductNameFromFolder(record.FolderPath);
+        if (string.IsNullOrEmpty(outlookProduct)) outlookProduct = _activeProduct?.Name ?? string.Empty;
+        ShowCaseDetailOutlook(new OutlookCaseKey(outlookProduct, record.SupportNumber, record.FolderPath));
         _logger.Debug($"Case selection UI applied: {record.SupportNumber} ({selectionStarted.ElapsedMilliseconds}ms)");
         _ = HydrateGptRegistrationAsync(record);
     }
@@ -5758,33 +5867,48 @@ public partial class MainWindow : Window
     private CaseRecord HydrateGptRegistration(CaseRecord record)
     {
         var lookupStarted = Stopwatch.StartNew();
-        if (record.GptRegistration.IsRegistered ||
-            string.IsNullOrWhiteSpace(record.NormalizedSupport))
+        if (string.IsNullOrWhiteSpace(record.NormalizedSupport))
         {
             return record;
         }
 
-        if (_caseCache.TryGetValue(record.FolderPath, out var cached) && cached.GptRegistration.IsRegistered)
+        if (!record.GptRegistration.IsRegistered &&
+            _caseCache.TryGetValue(record.FolderPath, out var cachedGpt) && cachedGpt.GptRegistration.IsRegistered)
         {
-            record.GptRegistration = cached.GptRegistration.Clone();
-            return record;
+            record.GptRegistration = cachedGpt.GptRegistration.Clone();
         }
 
-        if (_currentCase is not null &&
+        if (!record.GptRegistration.IsRegistered && _currentCase is not null &&
             string.Equals(_currentCase.NormalizedSupport, record.NormalizedSupport, StringComparison.OrdinalIgnoreCase) &&
             _currentCase.GptRegistration.IsRegistered)
         {
             record.GptRegistration = _currentCase.GptRegistration.Clone();
-            return record;
         }
 
-        _logger.Debug($"Case selection GPT lookup deferred: {record.SupportNumber} ({lookupStarted.ElapsedMilliseconds}ms, cache miss)");
+        if (!record.PluginRegistration.IsRegistered &&
+            _caseCache.TryGetValue(record.FolderPath, out var cachedPlugin) && cachedPlugin.PluginRegistration.IsRegistered)
+        {
+            record.PluginRegistration = cachedPlugin.PluginRegistration.Clone();
+        }
+
+        if (!record.PluginRegistration.IsRegistered && _currentCase is not null &&
+            string.Equals(_currentCase.NormalizedSupport, record.NormalizedSupport, StringComparison.OrdinalIgnoreCase) &&
+            _currentCase.PluginRegistration.IsRegistered)
+        {
+            record.PluginRegistration = _currentCase.PluginRegistration.Clone();
+        }
+
+        if (!record.GptRegistration.IsRegistered || !record.PluginRegistration.IsRegistered)
+        {
+            _logger.Debug($"Case selection registration lookup deferred: {record.SupportNumber} ({lookupStarted.ElapsedMilliseconds}ms, cache miss)");
+        }
         return record;
     }
 
     private async Task HydrateGptRegistrationAsync(CaseRecord record)
     {
-        if (record.GptRegistration.IsRegistered || string.IsNullOrWhiteSpace(record.NormalizedSupport))
+        if (string.IsNullOrWhiteSpace(record.NormalizedSupport) ||
+            (record.GptRegistration.IsRegistered && record.PluginRegistration.IsRegistered))
         {
             return;
         }
@@ -5806,10 +5930,10 @@ public partial class MainWindow : Window
         var started = Stopwatch.StartNew();
         try
         {
-            var registration = await Task.Run(() => FindRegisteredGptRegistrationOnDisk(record.SupportNumber, roots, token), token);
-            if (registration == null || token.IsCancellationRequested)
+            var registrations = await Task.Run(() => FindRegistrationsOnDisk(record.SupportNumber, roots, token), token);
+            if ((registrations.Gpt is null && registrations.Plugin is null) || token.IsCancellationRequested)
             {
-                _logger.Debug($"Case selection GPT lookup completed without registration: {record.SupportNumber} ({started.ElapsedMilliseconds}ms)");
+                _logger.Debug($"Case selection registration lookup completed without registration: {record.SupportNumber} ({started.ElapsedMilliseconds}ms)");
                 return;
             }
 
@@ -5822,11 +5946,19 @@ public partial class MainWindow : Window
                     return;
                 }
 
-                _currentCase.GptRegistration = registration;
+                if (!_currentCase.GptRegistration.IsRegistered && registrations.Gpt is not null)
+                {
+                    _currentCase.GptRegistration = registrations.Gpt;
+                }
+
+                if (!_currentCase.PluginRegistration.IsRegistered && registrations.Plugin is not null)
+                {
+                    _currentCase.PluginRegistration = registrations.Plugin;
+                }
                 _caseCache[_currentCase.FolderPath] = _currentCase;
                 UpdateGptRegistrationUi();
             });
-            _logger.Debug($"Case selection GPT lookup completed: {record.SupportNumber} ({started.ElapsedMilliseconds}ms, background)");
+            _logger.Debug($"Case selection registration lookup completed: {record.SupportNumber} ({started.ElapsedMilliseconds}ms, background)");
         }
         catch (OperationCanceledException)
         {
@@ -5838,11 +5970,13 @@ public partial class MainWindow : Window
         }
     }
 
-    private GptCaseRegistration? FindRegisteredGptRegistrationOnDisk(
+    private (GptCaseRegistration? Gpt, GptCaseRegistration? Plugin) FindRegistrationsOnDisk(
         string supportNumber,
         IEnumerable<string> configuredRoots,
         CancellationToken cancellationToken)
     {
+        GptCaseRegistration? gpt = null;
+        GptCaseRegistration? plugin = null;
         foreach (var root in configuredRoots)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -5851,9 +5985,19 @@ public partial class MainWindow : Window
                 var repository = new CaseRepository(_logger);
                 repository.SetBasePath(root);
                 var indexed = repository.FindBySupport(supportNumber);
-                if (indexed?.GptRegistration.IsRegistered == true)
+                if (indexed?.GptRegistration.IsRegistered == true && gpt is null)
                 {
-                    return indexed.GptRegistration.Clone();
+                    gpt = indexed.GptRegistration.Clone();
+                }
+
+                if (indexed?.PluginRegistration.IsRegistered == true && plugin is null)
+                {
+                    plugin = indexed.PluginRegistration.Clone();
+                }
+
+                if (gpt is not null && plugin is not null)
+                {
+                    break;
                 }
             }
             catch (ArgumentException)
@@ -5862,7 +6006,7 @@ public partial class MainWindow : Window
             }
         }
 
-        return null;
+        return (gpt, plugin);
     }
 
     private GptCaseRegistration FindExistingGptRegistration(
@@ -5893,6 +6037,45 @@ public partial class MainWindow : Window
                 if (indexed?.GptRegistration.IsRegistered == true)
                 {
                     return indexed.GptRegistration.Clone();
+                }
+            }
+            catch (ArgumentException)
+            {
+                // An unavailable optional root must not block a folder move.
+            }
+        }
+
+        return new GptCaseRegistration();
+    }
+
+    private GptCaseRegistration FindExistingPluginRegistration(
+        CaseRecord record,
+        params string?[] configuredRoots)
+    {
+        if (_caseCache.TryGetValue(record.FolderPath, out var cached) && cached.PluginRegistration.IsRegistered)
+        {
+            return cached.PluginRegistration.Clone();
+        }
+
+        if (_currentCase is not null &&
+            string.Equals(_currentCase.NormalizedSupport, record.NormalizedSupport, StringComparison.OrdinalIgnoreCase) &&
+            _currentCase.PluginRegistration.IsRegistered)
+        {
+            return _currentCase.PluginRegistration.Clone();
+        }
+
+        foreach (var root in configuredRoots
+                     .Where(path => !string.IsNullOrWhiteSpace(path))
+                     .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var repository = new CaseRepository(_logger);
+                repository.SetBasePath(root);
+                var indexed = repository.FindBySupport(record.SupportNumber);
+                if (indexed?.PluginRegistration.IsRegistered == true)
+                {
+                    return indexed.PluginRegistration.Clone();
                 }
             }
             catch (ArgumentException)
@@ -6562,6 +6745,7 @@ public partial class MainWindow : Window
         public string GptTargetKey { get; set; } = string.Empty;
         public string GptTargetDisplayName { get; set; } = string.Empty;
         public string GptLaunchUrl { get; set; } = string.Empty;
+        public string PluginDisplayName { get; set; } = string.Empty;
         public bool IsEnabled { get; set; } = true;
         public int SortOrder { get; set; }
         public List<Dictionary<string, string>> NoteTemplates { get; set; } = new();
@@ -6579,6 +6763,7 @@ public partial class MainWindow : Window
                 GptTargetKey = GptTargetKey,
                 GptTargetDisplayName = GptTargetDisplayName,
                 GptLaunchUrl = GptLaunchUrl,
+                PluginDisplayName = PluginDisplayName,
                 IsEnabled = IsEnabled,
                 SortOrder = SortOrder,
             };
@@ -6609,6 +6794,7 @@ public partial class MainWindow : Window
 
     private sealed class OpenCaseEntry
     {
+        public DateTime? CreatedAt { get; set; }
         public string ProductName { get; set; } = string.Empty;
         public string Company { get; set; } = string.Empty;
         public string SupportNumber { get; set; } = string.Empty;
@@ -6624,12 +6810,25 @@ public partial class MainWindow : Window
         public OutlookStatusLine Primary { get; private set; } = new("未確認");
         public OutlookStatusLine Secondary { get; private set; } = new(string.Empty);
         public OutlookStatusLine Notification { get; private set; } = new(string.Empty);
+        public OutlookStatusLine DetailSecondary => string.IsNullOrWhiteSpace(Secondary.Text) ? Notification : Secondary;
+        public string DetailToolTip => string.Join("\n\n", new[] { Primary, Secondary, Notification }
+            .Where(static line => !string.IsNullOrWhiteSpace(line.Text))
+            .Select(static line => string.Join("\n", new[] { line.Text, line.Explanation }
+                .Where(static text => !string.IsNullOrWhiteSpace(text)))));
 
         public void Set(OutlookCaseMailStatus status)
         {
+            var primaryText = status.Primary.Text;
+            if (status.CheckedAtUtc is not null && status.RefreshError.Length > 0)
+            {
+                var reviewSuffix = OutlookMailReview.Suffix;
+                primaryText = status.Primary.IsReviewed && primaryText.EndsWith(reviewSuffix, StringComparison.Ordinal)
+                    ? primaryText[..^reviewSuffix.Length] + "（前回確認）" + reviewSuffix
+                    : primaryText + "（前回確認）";
+            }
             Primary = status.Primary with
             {
-                Text = status.Primary.Text + (status.CheckedAtUtc is not null && status.RefreshError.Length > 0 ? "（前回確認）" : string.Empty),
+                Text = primaryText,
                 Explanation = string.Join("\n", new[] { status.Primary.Explanation,
                     status.CheckedAtUtc is { } at ? $"最終確認: {at.ToLocalTime():yyyy/MM/dd HH:mm:ss}" : null,
                     status.RefreshError.Length > 0 ? $"更新情報: {status.RefreshError}（最終確認時点の結果です）" : null }
@@ -6640,6 +6839,8 @@ public partial class MainWindow : Window
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Primary)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Secondary)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Notification)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DetailSecondary)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DetailToolTip)));
         }
     }
 

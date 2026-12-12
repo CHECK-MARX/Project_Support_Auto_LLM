@@ -25,6 +25,8 @@ public class ProductDefinition
 
     public string GptLaunchUrl { get; set; } = string.Empty;
 
+    public string PluginDisplayName { get; set; } = string.Empty;
+
     public bool IsEnabled { get; set; } = true;
 
     public int SortOrder { get; set; }

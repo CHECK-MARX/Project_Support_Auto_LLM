@@ -82,7 +82,7 @@ public sealed class ChatGptHistorySearchService : IChatGptHistorySearchService
     }
 }
 
-public sealed class ChatGptBrowserGateway : IChatGptBrowserGateway, IGptConversationGateway
+public sealed partial class ChatGptBrowserGateway : IChatGptBrowserGateway, IGptConversationGateway
 {
     public const string ChatGptUrl = "https://chatgpt.com/";
     internal const string SearchInputAutomationId = "global-search-modal-input";
@@ -175,6 +175,7 @@ public sealed class ChatGptBrowserGateway : IChatGptBrowserGateway, IGptConversa
         {
             conversationUrl = await FindConversationUrlAsync(
                     automationTarget.BrowserWindow,
+                    target,
                     cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -319,9 +320,7 @@ public sealed class ChatGptBrowserGateway : IChatGptBrowserGateway, IGptConversa
     }
 
     internal static bool DocumentConversationMatches(string expectedUrl, string? documentUrl) =>
-        GptConversationUrl.TryValidateConversation(expectedUrl, out var expected) &&
-        GptConversationUrl.TryValidateConversation(documentUrl, out var actual) &&
-        string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase);
+        GptConversationUrl.ReferToSameConversation(expectedUrl, documentUrl);
 
     private static bool ActiveChatGptPageMatches(
         AutomationElement browserWindow,
@@ -1044,20 +1043,28 @@ public sealed class ChatGptBrowserGateway : IChatGptBrowserGateway, IGptConversa
 
     private static async Task<string?> FindConversationUrlAsync(
         AutomationElement browserWindow,
+        ProductGptTarget target,
         CancellationToken cancellationToken)
     {
         var deadline = DateTime.UtcNow + ConversationTimeout;
         while (DateTime.UtcNow < deadline)
         {
             cancellationToken.ThrowIfCancellationRequested();
-        foreach (AutomationElement edit in browserWindow.FindAll(
-                     TreeScope.Descendants,
-                     new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit)))
-        {
-                if (IsBrowserChromeEdit(edit) && TryReadValue(edit, out var value) &&
-                    GptConversationUrl.TryValidateConversation(value, out var normalized))
+            var webRoot = FindChatGptWebContentRoot(browserWindow);
+            if (webRoot is not null && ActiveChatGptPageMatches(browserWindow, webRoot, target.DisplayName))
+            {
+                foreach (AutomationElement edit in browserWindow.FindAll(
+                             TreeScope.Descendants,
+                             new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit)))
                 {
-                    return normalized;
+                    if (IsBrowserChromeEdit(edit) && TryReadValue(edit, out var value) &&
+                        GptConversationUrl.TryValidateConversation(value, out var normalized) &&
+                        DocumentHasConversationUrl(webRoot, normalized) &&
+                        (new Uri(normalized).AbsolutePath.StartsWith("/c/", StringComparison.Ordinal) ||
+                         TargetConversationMatches(target.LaunchUrl, normalized)))
+                    {
+                        return normalized;
+                    }
                 }
             }
 
